@@ -28,6 +28,8 @@ class Side(StrEnum):
 class SourceType(StrEnum):
     MANUAL_ADJUSTMENT = "manual_adjustment"
     REVERSAL = "reversal"
+    MOBILE_MONEY_RECEIPT = "mobile_money_receipt"
+    SUSPENSE_ALLOCATION = "suspense_allocation"
 
 
 DEBIT_NORMAL: frozenset[AccountType] = frozenset({AccountType.ASSET, AccountType.EXPENSE})

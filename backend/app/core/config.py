@@ -1,11 +1,13 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The single .env file lives at the repository root (one level above backend/).
 ROOT_ENV = Path(__file__).resolve().parents[3] / ".env"
+
+DEV_MOCK_PROVIDER_SECRET = "dev-mock-provider-secret-change-me"  # noqa: S105 - dev only
 
 
 class Settings(BaseSettings):
@@ -19,6 +21,28 @@ class Settings(BaseSettings):
     jwt_expires_minutes: int = 60
 
     cors_origins: str = "http://localhost:3000"
+
+    # "development" | "test" | "production"
+    app_env: str = "development"
+
+    # Payments (Phase 003): shared HMAC secret of the mocked mobile-money provider.
+    mock_provider_secret: str = Field(default=DEV_MOCK_PROVIDER_SECRET, min_length=16)
+    payment_simulator_enabled: bool = True
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.strip().lower() == "production"
+
+    @property
+    def simulator_enabled(self) -> bool:
+        """The dev payment simulator can never run in production."""
+        return self.payment_simulator_enabled and not self.is_production
+
+    @model_validator(mode="after")
+    def _no_dev_secret_in_production(self) -> "Settings":
+        if self.is_production and self.mock_provider_secret == DEV_MOCK_PROVIDER_SECRET:
+            raise ValueError("MOCK_PROVIDER_SECRET must be set in production")
+        return self
 
     @property
     def cors_origin_list(self) -> list[str]:

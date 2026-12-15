@@ -125,3 +125,34 @@ def create_account(
     r = client.post("/ledger/accounts", json=body, headers=headers)
     assert r.status_code == 201, r.text
     return r.json()
+
+
+# ---- payments helpers (Phase 003) ----------------------------------------------------------
+
+
+def make_tenant(db: Session, phone: str = "0712345123", name: str = "Amina Juma"):
+    return make_user(db, ["tenant"], phone, name)
+
+
+def mock_payload(**overrides) -> dict:
+    payload = {
+        "transaction_id": "MM-0001",
+        "reference": "900000000001",
+        "amount": 250000,
+        "currency": "TZS",
+        "msisdn": "255712345123",
+        "paid_at": "2026-12-15T09:30:00Z",
+    }
+    payload.update(overrides)
+    return {k: v for k, v in payload.items() if v is not ...}
+
+
+def signed_webhook(client: TestClient, payload: dict, *, signature: str | None = None):
+    """POST a mock-provider notification signed with the configured secret."""
+    from app.adapters.payments import get_mock_provider
+
+    raw, headers = get_mock_provider().build(payload)
+    if signature is not None:
+        headers = {"X-Mock-Signature": signature} if signature else {}
+    headers["Content-Type"] = "application/json"
+    return client.post("/payments/webhooks/mock", content=raw, headers=headers)

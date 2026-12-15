@@ -68,6 +68,38 @@ uv run python -m app.cli post-entry --description "Opening deposit" --reference 
 uv run python -m app.cli reverse-entry --entry-no 1 --reason "Posted to wrong tenant"
 ```
 
+## Payments intake (Phase 003)
+
+Each tenant gets one persistent 12-digit **control number** (with a check digit), which they
+enter as the reference when paying by mobile money. The provider notifies the platform with a
+signed webhook, and each genuine notification becomes exactly one ledger entry, however many
+times it is delivered:
+
+- **Known number:** debit `1100` Mobile money clearing, credit the tenant's receipts account
+  (`2100-…`).
+- **Unknown, mistyped or inactive number:** debit `1100`, credit `2900` Unallocated receipts.
+  An admin later allocates it to the right tenant, once.
+- **Bad signature:** refused with nothing stored. **Bad amount or currency:** recorded as
+  rejected, with nothing posted.
+
+The provider is mocked for now (HMAC-SHA256 header `X-Mock-Signature`) behind an adapter in
+`backend/app/adapters/payments/`. Payer phone numbers are masked before storage and never
+logged.
+
+- **Settings** (`.env`): `MOCK_PROVIDER_SECRET`, `APP_ENV`, `PAYMENT_SIMULATOR_ENABLED`. The
+  simulator is always off when `APP_ENV=production`, and production refuses the dev secret.
+- **Web:** tenants see their control number, how to pay, and their receipts at `/payments`.
+  Platform admins use `/admin/payments` to issue numbers, filter incoming payments, allocate
+  suspense, and (in development) simulate payments.
+- **API:** `/payments/*` (see
+  [`contracts/api.md`](specs/003-payments-intake/contracts/api.md)).
+- **Operator CLI** (from `backend/`):
+
+```powershell
+uv run python -m app.cli issue-control-number --phone 0712345678
+uv run python -m app.cli simulate-payment --control-number <number> --amount 250000 [--txn-id SIM-1]
+```
+
 ## Checks
 
 | Where | Command |
@@ -92,8 +124,8 @@ The project owner reviews, commits and pushes every phase.
 |-------|---------|--------|
 | 001 | Foundation & phone + password auth with roles | ✅ |
 | 002 | Core double-entry ledger | ✅ |
-| 003 | Payments intake (mocked mobile money, control numbers) | next |
-| 004 | Rent-to-own contracts: payment split + equity vesting | |
+| 003 | Payments intake (mocked mobile money, control numbers) | ✅ |
+| 004 | Rent-to-own contracts: payment split + equity vesting | next |
 | 005 | RTO missed-payment rules | |
 | 006 | Co-buying cap table | |
 | 007 | Chama land pooling + multi-sig approvals | |

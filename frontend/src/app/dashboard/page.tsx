@@ -69,13 +69,27 @@ async function Account() {
         >
           My accounts
         </Link>
+        <Link
+          href="/payments"
+          className="rounded-md bg-emerald-800 px-3 py-1.5 font-medium text-white hover:bg-emerald-900"
+        >
+          Payments
+        </Link>
         {user.roles.includes("platform_admin") ? (
-          <Link
-            href="/admin/ledger"
-            className="rounded-md border border-stone-300 px-3 py-1.5 hover:bg-stone-100"
-          >
-            Ledger admin
-          </Link>
+          <>
+            <Link
+              href="/admin/ledger"
+              className="rounded-md border border-stone-300 px-3 py-1.5 hover:bg-stone-100"
+            >
+              Ledger admin
+            </Link>
+            <Link
+              href="/admin/payments"
+              className="rounded-md border border-stone-300 px-3 py-1.5 hover:bg-stone-100"
+            >
+              Payments desk
+            </Link>
+          </>
         ) : null}
       </nav>
     </section>

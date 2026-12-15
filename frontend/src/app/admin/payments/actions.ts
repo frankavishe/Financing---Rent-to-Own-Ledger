@@ -1,0 +1,107 @@
+"use server";
+
+import { refresh } from "next/cache";
+import { redirect } from "next/navigation";
+
+import { apiFetch, errorMessage } from "@/lib/api";
+import { parseTzsInput } from "@/lib/money";
+import {
+  type ControlNumber,
+  groupControlNumber,
+  type IngestResult,
+  type PaymentEvent,
+} from "@/lib/payments-types";
+import { getSessionToken } from "@/lib/session";
+
+export type PaymentsFormState = {
+  error?: string;
+  success?: string;
+  fields?: Record<string, string>;
+};
+
+const str = (fd: FormData, key: string) => String(fd.get(key) ?? "").trim();
+
+async function requireToken(): Promise<string> {
+  const token = await getSessionToken();
+  if (!token) redirect("/login");
+  return token;
+}
+
+export async function issueControlNumberAction(
+  _prev: PaymentsFormState,
+  formData: FormData,
+): Promise<PaymentsFormState> {
+  const token = await requireToken();
+  const phone = str(formData, "phone");
+  try {
+    const control = await apiFetch<ControlNumber>("/payments/control-numbers", {
+      method: "POST",
+      token,
+      body: { phone },
+    });
+    refresh();
+    // The tenant's name is shown, never their phone number.
+    return {
+      success: `${control.tenant_name}: control number ${groupControlNumber(control.number)} (receipts ${control.receipts_account_code})`,
+    };
+  } catch (err) {
+    return { error: errorMessage(err), fields: { phone } };
+  }
+}
+
+function describeIngest(result: IngestResult): string {
+  const entry = result.entry_no ? ` · entry #${result.entry_no}` : "";
+  if (result.duplicate) {
+    return `Already processed (${result.outcome}${entry})${result.mismatch ? " · content differed from the original" : ""}`;
+  }
+  const label = { matched: "Matched to tenant", suspense: "Sent to suspense", rejected: "Rejected" };
+  return `${label[result.outcome]}${entry}`;
+}
+
+export async function simulatePaymentAction(
+  _prev: PaymentsFormState,
+  formData: FormData,
+): Promise<PaymentsFormState> {
+  const token = await requireToken();
+  const fields = {
+    control_number: str(formData, "control_number"),
+    amount: str(formData, "amount"),
+    transaction_id: str(formData, "transaction_id"),
+  };
+  const amount = parseTzsInput(fields.amount);
+  if (amount === null) return { error: "Enter the amount in whole shillings", fields };
+  try {
+    const result = await apiFetch<IngestResult>("/payments/simulate", {
+      method: "POST",
+      token,
+      body: {
+        control_number: fields.control_number,
+        amount,
+        transaction_id: fields.transaction_id || null,
+      },
+    });
+    refresh();
+    return { success: describeIngest(result) };
+  } catch (err) {
+    return { error: errorMessage(err), fields };
+  }
+}
+
+export async function allocatePaymentAction(
+  _prev: PaymentsFormState,
+  formData: FormData,
+): Promise<PaymentsFormState> {
+  const token = await requireToken();
+  const eventId = str(formData, "event_id");
+  const fields = { tenant_phone: str(formData, "tenant_phone"), note: str(formData, "note") };
+  try {
+    const event = await apiFetch<PaymentEvent>(
+      `/payments/events/${encodeURIComponent(eventId)}/allocate`,
+      { method: "POST", token, body: fields },
+    );
+    refresh();
+    return { success: `Allocated with entry #${event.allocation_entry_no}` };
+  } catch (err) {
+    return { error: errorMessage(err), fields };
+  }
+}

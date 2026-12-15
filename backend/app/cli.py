@@ -12,21 +12,30 @@ Ledger (Phase 002):
         --line 1100:D:150000 --line 2100-T1:C:150000
     uv run python -m app.cli reverse-entry --entry-no 7 --reason "Posted to wrong tenant"
 
+Payments (Phase 003):
+    uv run python -m app.cli issue-control-number --phone 0712345123
+    uv run python -m app.cli simulate-payment --control-number 912345678903 --amount 250000 \
+        [--txn-id SIM-1]          # development only; disabled when APP_ENV=production
+
 When --password is omitted the password is prompted for (not echoed).
 Output never includes phone numbers or passwords.
 """
 
 import argparse
 import getpass
+import re
 import sys
 from collections.abc import Callable, Sequence
 
 from sqlalchemy.orm import Session
 
-from app.domain.ledger import AccountType, Line, Side
+from app.adapters.payments import get_mock_provider
+from app.core.config import get_settings
+from app.domain.ledger import MAX_AMOUNT, AccountType, Line, Side
 from app.domain.phone import normalize_tz_phone
 from app.domain.roles import ALL_ROLES
 from app.services import ledger as ledger_service
+from app.services import payments as payments_service
 from app.services import users as user_service
 
 SessionFactory = Callable[[], Session]
@@ -62,6 +71,16 @@ def _build_parser() -> argparse.ArgumentParser:
     reverse = sub.add_parser("reverse-entry", help="Reverse a posted entry")
     reverse.add_argument("--entry-no", required=True, type=int)
     reverse.add_argument("--reason", required=True)
+
+    issue = sub.add_parser("issue-control-number", help="Issue a tenant's payment control number")
+    issue.add_argument("--phone", required=True, help="The tenant's phone number")
+
+    simulate = sub.add_parser(
+        "simulate-payment", help="Simulate a mobile-money payment (development only)"
+    )
+    simulate.add_argument("--control-number", required=True)
+    simulate.add_argument("--amount", required=True, help="Whole shillings")
+    simulate.add_argument("--txn-id", help="Provider transaction id (default: random SIM-...)")
     return parser
 
 
@@ -144,6 +163,37 @@ def _ledger_command(db: Session, args: argparse.Namespace) -> int:
     return 0
 
 
+def _payments_command(db: Session, args: argparse.Namespace) -> int:
+    if args.command == "issue-control-number":
+        tenant = user_service.get_by_phone(db, normalize_tz_phone(args.phone))
+        if tenant is None:
+            raise _UsageError("no user with that phone number")
+        control, created = payments_service.issue_control_number(
+            db, tenant=tenant, actor_type="operator", actor_id=None
+        )
+        print(control.number if created else f"already issued: {control.number}")
+        return 0
+
+    amount = args.amount.strip()
+    if not amount.isdigit() or not 0 < int(amount) <= MAX_AMOUNT:
+        raise _UsageError("amount must be a positive whole number of shillings")
+    txn_id = args.txn_id.strip() if args.txn_id else None
+    if txn_id is not None and not re.fullmatch(r"[A-Za-z0-9._-]{1,50}", txn_id):
+        raise _UsageError("txn-id must be 1-50 letters, digits, '.', '_' or '-'")
+    result = payments_service.simulate(
+        db,
+        get_mock_provider(),
+        enabled=get_settings().simulator_enabled,
+        control_number=args.control_number.strip(),
+        amount=int(amount),
+        txn_id=txn_id,
+    )
+    prefix = "duplicate " if result.duplicate else ""
+    entry = f" entry #{result.entry_no}" if result.entry_no is not None else ""
+    print(f"{prefix}{result.outcome.value}{entry} ({result.event.provider_txn_id})")
+    return 0
+
+
 def _fail(message: str) -> int:
     print(f"error: {message}", file=sys.stderr)
     return 1
@@ -161,6 +211,8 @@ def main(argv: Sequence[str] | None = None, session_factory: SessionFactory | No
     try:
         if args.command in ("create-account", "post-entry", "reverse-entry"):
             return _ledger_command(db, args)
+        if args.command in ("issue-control-number", "simulate-payment"):
+            return _payments_command(db, args)
         if args.command == "create-user":
             name = args.name.strip()
             if not 2 <= len(name) <= 120:
@@ -198,6 +250,10 @@ def main(argv: Sequence[str] | None = None, session_factory: SessionFactory | No
         return _fail("entry already reversed")
     except ledger_service.CannotReverseReversalError:
         return _fail("a reversal cannot be reversed")
+    except payments_service.NotATenantError:
+        return _fail("user is not a tenant")
+    except payments_service.SimulatorDisabledError:
+        return _fail("payment simulator is disabled (APP_ENV=production?)")
     finally:
         if owns_session:  # injected sessions (tests) are closed by their owner
             db.close()

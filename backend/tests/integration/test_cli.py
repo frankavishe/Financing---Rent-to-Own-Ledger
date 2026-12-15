@@ -195,3 +195,70 @@ def test_post_entry_errors(db: Session) -> None:
     assert _post(db, "BAD-4", "1100:D:500", "NOPE:C:500") != 0  # unknown account code
     assert _post(db, "BAD-5", "1100:X:500", "3000:C:500") != 0  # bad side
     assert db.scalars(select(JournalEntry)).first() is None
+
+
+# ---- payments (Phase 003) ------------------------------------------------------------------
+
+
+def _payments_tenant(db: Session, phone: str = "0712345123"):
+    from tests.conftest import make_tenant
+
+    return make_tenant(db, phone)
+
+
+def test_issue_control_number(db: Session, capsys) -> None:
+    from app.models import ControlNumber
+
+    tenant = _payments_tenant(db)
+    assert _run(db, "issue-control-number", "--phone", "0712345123") == 0
+    out = capsys.readouterr().out
+    control = db.scalars(select(ControlNumber)).one()
+    assert control.tenant_user_id == tenant.id
+    assert out.strip() == control.number
+    assert "712345123" not in out
+
+    assert _run(db, "issue-control-number", "--phone", "0712345123") == 0
+    assert capsys.readouterr().out.strip() == f"already issued: {control.number}"
+    [audit] = _audit(db, "payments.control_number_issued")
+    assert audit.actor_type == "operator"
+
+
+def test_issue_control_number_errors(db: Session, capsys) -> None:
+    from tests.conftest import make_user
+
+    assert _run(db, "issue-control-number", "--phone", "0719000000") == 1
+    make_user(db, ["landlord"], "0718000000")
+    assert _run(db, "issue-control-number", "--phone", "0718000000") == 1
+    err = capsys.readouterr().err
+    assert "not a tenant" in err
+    assert "718000000" not in err and "719000000" not in err
+
+
+def test_simulate_payment(db: Session, capsys) -> None:
+    _payments_tenant(db)
+    _run(db, "issue-control-number", "--phone", "0712345123")
+    number = capsys.readouterr().out.strip()
+
+    args = (
+        *("simulate-payment", "--control-number", number),
+        *("--amount", "50000", "--txn-id", "CLI-1"),
+    )
+    assert _run(db, *args) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("matched entry #") and "CLI-1" in out
+    assert _run(db, *args) == 0
+    assert capsys.readouterr().out.startswith("duplicate matched entry #")
+
+    assert _run(db, "simulate-payment", "--control-number", "x", "--amount", "10.5") == 1
+    assert _run(db, "simulate-payment", "--control-number", "x", "--amount", "0") == 1
+    bad_txn = ("--amount", "5", "--txn-id", "bad id")
+    assert _run(db, "simulate-payment", "--control-number", "x", *bad_txn) == 1
+
+
+def test_simulate_payment_disabled(db: Session, capsys, monkeypatch) -> None:
+    from app.core.config import get_settings
+
+    prod = get_settings().model_copy(update={"app_env": "production"})
+    monkeypatch.setattr("app.cli.get_settings", lambda: prod)
+    assert _run(db, "simulate-payment", "--control-number", "x", "--amount", "5") == 1
+    assert "disabled" in capsys.readouterr().err
