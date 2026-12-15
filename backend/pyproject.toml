@@ -1,0 +1,42 @@
+[project]
+name = "rto-ledger-backend"
+version = "0.1.0"
+description = "Alternative Financing & Rent-to-Own Ledger - FastAPI backend"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "alembic>=1.20.1",
+    "fastapi[standard]>=0.168.1",
+    "psycopg[binary]>=3.3.10",
+    "pwdlib[argon2]>=0.4.2",
+    "pydantic-settings>=2.16.4",
+    "pyjwt>=2.15.1",
+    "sqlalchemy>=2",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+ignore = ["B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+"alembic/**" = ["S608"]
