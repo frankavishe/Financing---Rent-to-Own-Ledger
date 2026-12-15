@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Suspense } from "react";
 
 import { logoutAction } from "@/app/(auth)/actions";
@@ -46,6 +47,8 @@ async function Account() {
       <dl className="mt-4 grid grid-cols-[8rem_1fr] gap-y-2 text-sm">
         <dt className="text-stone-500">Phone</dt>
         <dd className="font-mono text-stone-900">{user.phone}</dd>
+        <dt className="text-stone-500">User ID</dt>
+        <dd className="font-mono text-xs text-stone-700">{user.id}</dd>
         <dt className="text-stone-500">Roles</dt>
         <dd className="flex flex-wrap gap-2">
           {user.roles.map((role) => (
@@ -59,6 +62,22 @@ async function Account() {
           ))}
         </dd>
       </dl>
+      <nav className="mt-6 flex flex-wrap gap-3 border-t border-stone-100 pt-4 text-sm">
+        <Link
+          href="/ledger"
+          className="rounded-md bg-emerald-800 px-3 py-1.5 font-medium text-white hover:bg-emerald-900"
+        >
+          My accounts
+        </Link>
+        {user.roles.includes("platform_admin") ? (
+          <Link
+            href="/admin/ledger"
+            className="rounded-md border border-stone-300 px-3 py-1.5 hover:bg-stone-100"
+          >
+            Ledger admin
+          </Link>
+        ) : null}
+      </nav>
     </section>
   );
 }

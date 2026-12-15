@@ -26,6 +26,18 @@ export function FormError({ message }: { message?: string }) {
   );
 }
 
+export function FormSuccess({ message }: { message?: string }) {
+  if (!message) return null;
+  return (
+    <p role="status" className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+      {message}
+    </p>
+  );
+}
+
+export const inputClass =
+  "rounded-md border border-stone-300 bg-white px-3 py-2 text-base text-stone-900 outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/20";
+
 export function SubmitButton({ pending, children }: { pending: boolean; children: ReactNode }) {
   return (
     <button

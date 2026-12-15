@@ -91,3 +91,37 @@ def login_token(client: TestClient, phone: str = "0712345678", password: str = D
 
 def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def make_user(db: Session, roles: list[str], phone: str, name: str = "Test User"):
+    from app.services.users import create_user_by_operator
+
+    return create_user_by_operator(
+        db, full_name=name, phone=phone, password=DEFAULT_PASSWORD, roles=roles
+    )
+
+
+def user_headers(client: TestClient, db: Session, roles: list[str], phone: str):
+    """Create a user with `roles` and return (user, auth headers)."""
+    user = make_user(db, roles, phone)
+    return user, bearer(login_token(client, phone))
+
+
+def admin_headers(client: TestClient, db: Session, phone: str = "0754000111"):
+    return user_headers(client, db, ["platform_admin"], phone)[1]
+
+
+def create_account(
+    client: TestClient,
+    headers: dict[str, str],
+    code: str,
+    type_: str = "asset",
+    owner=None,
+    name: str | None = None,
+) -> dict:
+    body = {"code": code, "name": name or f"Account {code}", "type": type_}
+    if owner is not None:
+        body["owner_user_id"] = str(owner)
+    r = client.post("/ledger/accounts", json=body, headers=headers)
+    assert r.status_code == 201, r.text
+    return r.json()

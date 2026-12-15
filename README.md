@@ -45,8 +45,28 @@ To get an admin account, register in the web app, then run this from `backend/`:
 uv run python -m app.cli grant-role --phone 0712345678 --role platform_admin
 ```
 
-The full validation guide for Phase 001 is
-[`specs/001-foundation-auth/quickstart.md`](specs/001-foundation-auth/quickstart.md).
+Validation guides: Phase 001
+[`specs/001-foundation-auth/quickstart.md`](specs/001-foundation-auth/quickstart.md), Phase 002
+[`specs/002-double-entry-ledger/quickstart.md`](specs/002-double-entry-ledger/quickstart.md).
+
+## Ledger (Phase 002)
+
+Every money movement is a journal entry whose debits equal its credits. PostgreSQL itself
+rejects unbalanced entries, and journal entries and postings can never be updated or deleted.
+Mistakes are corrected with reversing entries. Amounts are whole shillings (TZS).
+
+- **Web:** `/ledger` lists your own accounts and statements. Platform admins use
+  `/admin/ledger` to see the trial balance, create accounts, post adjusting entries and reverse
+  entries.
+- **API:** `/ledger/*` (see `/docs` and
+  [`contracts/api.md`](specs/002-double-entry-ledger/contracts/api.md)).
+- **Operator CLI** (from `backend/`):
+
+```powershell
+uv run python -m app.cli create-account --code 2100-T1 --name "Tenant escrow" --type liability --owner-phone 0712345678
+uv run python -m app.cli post-entry --description "Opening deposit" --reference ADJ-0001 --line 1100:D:150000 --line 2100-T1:C:150000
+uv run python -m app.cli reverse-entry --entry-no 1 --reason "Posted to wrong tenant"
+```
 
 ## Checks
 
@@ -71,8 +91,8 @@ The project owner reviews, commits and pushes every phase.
 | Phase | Feature | Status |
 |-------|---------|--------|
 | 001 | Foundation & phone + password auth with roles | ✅ |
-| 002 | Core double-entry ledger | next |
-| 003 | Payments intake (mocked mobile money, control numbers) | |
+| 002 | Core double-entry ledger | ✅ |
+| 003 | Payments intake (mocked mobile money, control numbers) | next |
 | 004 | Rent-to-own contracts: payment split + equity vesting | |
 | 005 | RTO missed-payment rules | |
 | 006 | Co-buying cap table | |
