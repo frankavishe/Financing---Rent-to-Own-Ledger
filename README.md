@@ -1,0 +1,82 @@
+# Alternative Financing & Rent-to-Own Ledger
+
+An auditable, double-entry ledger for the Tanzanian market. It turns fragmented mobile-money
+payments into bank-grade financial proof for rent-to-own housing, co-buying, chama land pooling
+and alternative credit scoring.
+
+- Product vision: [`project source of truth.md`](project%20source%20of%20truth.md)
+- Engineering rules: [`.specify/memory/constitution.md`](.specify/memory/constitution.md)
+- Feature specs (Spec Kit): [`specs/`](specs/)
+
+| Layer | Tech | Folder |
+|-------|------|--------|
+| Frontend | Next.js 16 (App Router, TypeScript, Tailwind) | `frontend/` |
+| Backend | FastAPI, SQLAlchemy 2, Alembic (managed with `uv`) | `backend/` |
+| Database | PostgreSQL 16 (Docker Compose) | `docker-compose.yml` |
+
+## Prerequisites
+
+Docker Desktop, [uv](https://docs.astral.sh/uv/), and Node.js 24.15+.
+
+## Quickstart (PowerShell, from the repo root)
+
+```powershell
+# 1. Config + database
+Copy-Item .env.example .env          # then set JWT_SECRET to a long random string
+docker compose up -d db
+
+# 2. Backend  ->  http://localhost:8000/docs
+cd backend
+uv sync
+uv run alembic upgrade head
+uv run pytest
+uv run fastapi dev app/main.py
+
+# 3. Frontend (second terminal)  ->  http://localhost:3000
+cd frontend
+Copy-Item .env.example .env.local
+npm install
+npm run dev
+```
+
+To get an admin account, register in the web app, then run this from `backend/`:
+
+```powershell
+uv run python -m app.cli grant-role --phone 0712345678 --role platform_admin
+```
+
+The full validation guide for Phase 001 is
+[`specs/001-foundation-auth/quickstart.md`](specs/001-foundation-auth/quickstart.md).
+
+## Checks
+
+| Where | Command |
+|-------|---------|
+| backend | `uv run pytest` · `uv run ruff check .` · `uv run ruff format --check .` |
+| frontend | `npm test` · `npm run lint` · `npm run typecheck` · `npm run build` |
+
+Backend tests run against the real `ledger_test` Postgres database, which Compose creates on
+first start.
+
+> **Windows note:** the folder name contains `&`, which breaks npm's `.cmd` shims (`npx`,
+> `node_modules/.bin/*`). The scripts in `frontend/package.json` call each tool's JS entry point
+> with `node` directly to avoid this. Use `npm run <script>`, not `npx <tool>`.
+
+## Workflow
+
+Features are built in small phases with Spec Kit:
+`/speckit-specify` → `/speckit-plan` → `/speckit-tasks` → `/speckit-implement`.
+The project owner reviews, commits and pushes every phase.
+
+| Phase | Feature | Status |
+|-------|---------|--------|
+| 001 | Foundation & phone + password auth with roles | ✅ |
+| 002 | Core double-entry ledger | next |
+| 003 | Payments intake (mocked mobile money, control numbers) | |
+| 004 | Rent-to-own contracts: payment split + equity vesting | |
+| 005 | RTO missed-payment rules | |
+| 006 | Co-buying cap table | |
+| 007 | Chama land pooling + multi-sig approvals | |
+| 008 | Subdivision calculator + legal vault | |
+| 009 | Alternative credit scoring | |
+| 010 | Lender portal | |
