@@ -17,7 +17,7 @@ An alternative financing and rent-to-own ledger for Tanzania. It turns mobile-mo
 | 003 | Payments intake (mocked mobile money + control numbers) | ✅ Done | `specs/003-payments-intake` | `d68070d` |
 | 004 | Rent-to-own split & equity vesting | ✅ Done | `specs/004-rto-split-vesting` | `06076fa`, `63b564a` |
 | 005 | Missed-payment rules | ✅ Done | `specs/005-missed-payment-rules` | `ed0d73c` |
-| 006 | Co-buying cap table | ✅ Done | `specs/006-co-buying-cap-table` | (uncommitted) |
+| 006 | Co-buying cap table | ✅ Done | `specs/006-co-buying-cap-table` | `08fbe60` |
 | 007 | Chama multi-signature escrow | ⏭ Next | — | — |
 | 008 | Subdivision calculator + legal vault | ⬜ Planned | — | — |
 | 009 | Alternative credit scoring | ⬜ Planned | — | — |
