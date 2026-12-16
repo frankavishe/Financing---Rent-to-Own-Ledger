@@ -8,11 +8,13 @@ from app.adapters.payments import get_mock_provider
 from app.api.deps import get_current_user, require_roles
 from app.core.config import get_settings
 from app.db.session import get_db
+from app.domain.chama import ChamaRuleError
 from app.domain.payments import PaymentStatus
 from app.domain.phone import normalize_tz_phone
 from app.domain.roles import Role
 from app.models.payments import ControlNumber, PaymentEvent
 from app.models.user import User
+from app.schemas.chama import AllocateChamaIn
 from app.schemas.ledger import Money
 from app.schemas.payments import (
     AllocateIn,
@@ -23,6 +25,7 @@ from app.schemas.payments import (
     PaymentEventPage,
     SimulateIn,
 )
+from app.services import chama as chama_service
 from app.services import payments as payments_service
 from app.services import rto as rto_service
 from app.services import users as user_service
@@ -239,6 +242,52 @@ def allocate(
     except payments_service.NotATenantError:
         raise _NOT_TENANT from None
     return _event_out(event, rto_service.split_entry_nos(db, [event.id]).get(event.id))
+
+
+@router.post("/events/{event_id}/allocate-chama", response_model=PaymentEventOut)
+def allocate_to_chama(
+    event_id: uuid.UUID,
+    body: AllocateChamaIn,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> PaymentEventOut:
+    """Credit a suspense payment to a Chama member's contribution (phase 007)."""
+    try:
+        event = payments_service.allocate_suspense_to_chama(
+            db,
+            event_id=event_id,
+            chama_id=body.chama_id,
+            member_id=body.user_id,
+            note=body.note,
+            actor_type="user",
+            actor_id=admin.id,
+        )
+    except payments_service.PaymentNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Payment not found"
+        ) from None
+    except chama_service.ChamaNotFound:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Chama not found"
+        ) from None
+    except chama_service.NotMember:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Not a member of this Chama"
+        ) from None
+    except payments_service.AlreadyAllocatedError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Payment already allocated"
+        ) from None
+    except payments_service.NotInSuspenseError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only suspense payments can be allocated",
+        ) from None
+    except ChamaRuleError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from None
+    return _event_out(event)
 
 
 @router.post("/simulate", response_model=IngestResult)

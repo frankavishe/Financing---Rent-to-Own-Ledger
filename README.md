@@ -51,7 +51,8 @@ Validation guides: Phase 001
 [`specs/003-payments-intake/quickstart.md`](specs/003-payments-intake/quickstart.md), Phase 004
 [`specs/004-rto-split-vesting/quickstart.md`](specs/004-rto-split-vesting/quickstart.md), Phase 005
 [`specs/005-missed-payment-rules/quickstart.md`](specs/005-missed-payment-rules/quickstart.md), Phase 006
-[`specs/006-co-buying-cap-table/quickstart.md`](specs/006-co-buying-cap-table/quickstart.md).
+[`specs/006-co-buying-cap-table/quickstart.md`](specs/006-co-buying-cap-table/quickstart.md), Phase 007
+[`specs/007-chama-multisig-escrow/quickstart.md`](specs/007-chama-multisig-escrow/quickstart.md).
 
 ## Ledger (Phase 002)
 
@@ -221,6 +222,58 @@ uv run python -m app.cli remove-co-buyer --agreement <agreement-uuid> --user <us
   and an optional `{ "user_id": … }` body on `POST /rto/agreements/{id}/apply-credit` (see
   [`contracts/api.md`](specs/006-co-buying-cap-table/contracts/api.md)).
 
+## Chama multi-signature escrow (Phase 007)
+
+A **Chama** is a group land-pooling wallet. Members pay in; money goes out only to a **verified
+payee** (land seller, surveyor, lawyer, ...) and only after a quorum of the Chama's admins approve
+with a one-time SMS code.
+
+- **Setup:** a platform admin creates the Chama with at least 3 admins and a quorum M, where
+  2 ≤ M ≤ admins − 1, so no single admin can move money and one lost phone never freezes the pool.
+  Members are added by phone; each gets their own **Chama control number**.
+- **Deposits:** a payment to a Chama number lands in the Chama's pool account (`2500-…`) and
+  counts as that member's contribution. A payment to a removed member's number goes to suspense;
+  a platform admin can allocate a suspense payment to a Chama member from `/admin/payments`.
+- **Disbursements:** an admin requests an amount to a verified payee. The amount is **reserved**
+  at once (it cannot be promised twice) for up to 7 days. Every other admin can approve or
+  reject, each with a fresh 6-digit code sent by SMS (valid 5 minutes, 5 tries). The requester
+  cannot decide. When M approvals are in, one journal entry moves the money from the pool to the
+  payee's payable account (`2400-…`). When too many reject to reach M, the request closes. The
+  requester can withdraw a pending request; overdue requests expire; revoking a payee or removing
+  an admin cancels what can no longer pass. Every path releases the reserve.
+- **Payee registry:** platform admins add payees (unverified), verify them after checking
+  documents, and revoke them. Only verified payees can receive money.
+- **Who sees what:** members see the pool, the reserved and available amounts, all requests and
+  their own contributions; admins also see each member's total; platform admins see everything.
+  No phone number, payee destination or code appears in any response to Chama users, audit or
+  log. Only a platform admin sees a payee's destination.
+- **Settings:** `OTP_SECRET` (HMAC key for stored codes; production refuses the dev value). SMS is
+  mocked behind `backend/app/adapters/sms/`; in development each admin reads their codes in the
+  "SMS inbox (dev)" panel on the Chama page.
+- **Operator CLI** (from `backend/`; every refusal exits 1 with the API message):
+
+```powershell
+uv run python -m app.cli chama create --name "Kibaha Land Group" `
+  --admin 0713000101 --admin 0713000102 --admin 0713000103 --quorum 2
+# prints: created chama <id> (2 of 3)
+uv run python -m app.cli chama add-admin --chama <id> --phone 0713000104
+uv run python -m app.cli chama remove-admin --chama <id> --user <user-uuid>
+uv run python -m app.cli chama add-member --chama <id> --phone 0713000201
+# prints: added member; control number <number>   (deposit with simulate-payment)
+uv run python -m app.cli chama add-payee --name "Mzee Salum Land Sales" --kind land_seller `
+  --destination-kind mobile_money --destination 0713000123
+uv run python -m app.cli chama verify-payee --payee <payee-uuid>
+uv run python -m app.cli chama revoke-payee --payee <payee-uuid> --reason "Account closed"
+uv run python -m app.cli chama list-requests --chama <id> --status pending
+uv run python -m app.cli chama expire-requests        # safe to run repeatedly
+```
+
+- **Web:** `/chama` lists your Chamas; `/chama/[id]` shows the pool, your contributions, requests
+  with approve/reject, new requests (admins), members, and admins and quorum (platform admins).
+  Platform admins create Chamas at `/admin/chamas` and keep the registry at `/admin/payees`.
+- **API:** `/chama/*` and `/payees/*`, plus `POST /payments/events/{id}/allocate-chama` (see
+  [`contracts/api.md`](specs/007-chama-multisig-escrow/contracts/api.md)).
+
 ## Checks
 
 | Where | Command |
@@ -249,7 +302,7 @@ The project owner reviews, commits and pushes every phase.
 | 004 | Rent-to-own contracts: payment split + equity vesting | ✅ |
 | 005 | RTO missed-payment rules: grace, late fees, default, convert/forfeit | ✅ |
 | 006 | Co-buying cap table | ✅ |
-| 007 | Chama land pooling + multi-sig approvals | next |
-| 008 | Subdivision calculator + legal vault | |
+| 007 | Chama land pooling + multi-sig approvals | ✅ |
+| 008 | Subdivision calculator + legal vault | next |
 | 009 | Alternative credit scoring | |
 | 010 | Lender portal | |

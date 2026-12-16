@@ -94,6 +94,7 @@ export async function allocatePaymentAction(
 ): Promise<PaymentsFormState> {
   const token = await requireToken();
   const eventId = str(formData, "event_id");
+  if (str(formData, "target") === "chama") return allocateToChama(token, eventId, formData);
   const fields = { tenant_phone: str(formData, "tenant_phone"), note: str(formData, "note") };
   try {
     const event = await apiFetch<PaymentEvent>(
@@ -103,6 +104,37 @@ export async function allocatePaymentAction(
     refresh();
     const split = event.split_entry_no ? ` · rent-to-own split #${event.split_entry_no}` : "";
     return { success: `Allocated with entry #${event.allocation_entry_no}${split}` };
+  } catch (err) {
+    return { error: errorMessage(err), fields };
+  }
+}
+
+/** Phase 007: credit a suspense payment to a Chama member's contribution. */
+async function allocateToChama(
+  token: string,
+  eventId: string,
+  formData: FormData,
+): Promise<PaymentsFormState> {
+  const fields = {
+    target: "chama",
+    chama_id: str(formData, "chama_id"),
+    user_id: str(formData, "user_id"),
+    note: str(formData, "note"),
+  };
+  if (!fields.chama_id || !fields.user_id) {
+    return { error: "Choose a Chama and one of its members", fields };
+  }
+  try {
+    const event = await apiFetch<PaymentEvent>(
+      `/payments/events/${encodeURIComponent(eventId)}/allocate-chama`,
+      {
+        method: "POST",
+        token,
+        body: { chama_id: fields.chama_id, user_id: fields.user_id, note: fields.note },
+      },
+    );
+    refresh();
+    return { success: `Allocated to the Chama pool with entry #${event.allocation_entry_no}` };
   } catch (err) {
     return { error: errorMessage(err), fields };
   }

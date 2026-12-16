@@ -479,3 +479,23 @@ def test_no_phone_numbers_in_audit_events_or_logs(
         assert needle not in event_text
         assert needle not in descriptions
         assert needle not in caplog.text
+
+
+# ---- phase 007: allocation to a Chama member -----------------------------------------------
+
+
+def test_allocate_to_chama_member_requires_platform_admin(
+    client: TestClient, db: Session, admin, suspense_event
+) -> None:
+    from tests.conftest import make_chama, make_chama_member
+
+    chama, admins = make_chama(db)
+    member, _ = make_chama_member(db, chama, "0713000201")
+    body = {"chama_id": str(chama.id), "user_id": str(member.id), "note": "Wrong number"}
+    url = f"/payments/events/{suspense_event['event_id']}/allocate-chama"
+    chama_admin = bearer(login_token(client, admins[0].phone_e164))
+    assert client.post(url, json=body, headers=chama_admin).status_code == 403
+    r = client.post(url, json=body, headers=admin)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "allocated"
+    assert "0713000201" not in r.text and "713000201" not in r.text

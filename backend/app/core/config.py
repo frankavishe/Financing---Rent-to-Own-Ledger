@@ -8,6 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 ROOT_ENV = Path(__file__).resolve().parents[3] / ".env"
 
 DEV_MOCK_PROVIDER_SECRET = "dev-mock-provider-secret-change-me"  # noqa: S105 - dev only
+DEV_OTP_SECRET = "dev-otp-secret-change-me-please"  # noqa: S105 - dev only
 
 
 class Settings(BaseSettings):
@@ -29,6 +30,9 @@ class Settings(BaseSettings):
     mock_provider_secret: str = Field(default=DEV_MOCK_PROVIDER_SECRET, min_length=16)
     payment_simulator_enabled: bool = True
 
+    # Chama (Phase 007): HMAC key for stored one-time approval codes.
+    otp_secret: str = Field(default=DEV_OTP_SECRET, min_length=16)
+
     @property
     def is_production(self) -> bool:
         return self.app_env.strip().lower() == "production"
@@ -42,6 +46,8 @@ class Settings(BaseSettings):
     def _no_dev_secret_in_production(self) -> "Settings":
         if self.is_production and self.mock_provider_secret == DEV_MOCK_PROVIDER_SECRET:
             raise ValueError("MOCK_PROVIDER_SECRET must be set in production")
+        if self.is_production and self.otp_secret == DEV_OTP_SECRET:
+            raise ValueError("OTP_SECRET must be set in production")
         return self
 
     @property

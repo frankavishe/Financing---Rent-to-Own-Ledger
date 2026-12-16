@@ -32,6 +32,7 @@ class SourceType(StrEnum):
     SUSPENSE_ALLOCATION = "suspense_allocation"
     RTO_SPLIT = "rto_split"
     RTO_SETTLEMENT = "rto_settlement"
+    CHAMA_DISBURSEMENT = "chama_disbursement"
 
 
 DEBIT_NORMAL: frozenset[AccountType] = frozenset({AccountType.ASSET, AccountType.EXPENSE})

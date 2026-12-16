@@ -2,11 +2,12 @@ import Link from "next/link";
 import { Suspense } from "react";
 
 import { Card, PageShell } from "@/components/ledger/tables";
-import { AllocateForm } from "@/components/payments/AllocateForm";
+import { AllocateForm, type ChamaTarget } from "@/components/payments/AllocateForm";
 import { EventsTable } from "@/components/payments/EventsTable";
 import { IssueForm } from "@/components/payments/IssueForm";
 import { SimulateForm } from "@/components/payments/SimulateForm";
 import { getCurrentUser } from "@/lib/auth";
+import { getChama, listChamas } from "@/lib/chama";
 import { listPaymentEvents } from "@/lib/payments";
 import { PAYMENT_STATUSES, type PaymentStatus } from "@/lib/payments-types";
 
@@ -46,6 +47,7 @@ async function Desk({
   }
   const status = parseStatus((await searchParams).status);
   const page = await listPaymentEvents(status, 100);
+  const chamas = page.items.some((e) => e.status === "suspense") ? await chamaTargets() : [];
 
   return (
     <>
@@ -85,11 +87,30 @@ async function Desk({
           showPayer
           action={(event) =>
             event.status === "suspense" ? (
-              <AllocateForm action={allocatePaymentAction} eventId={event.id} />
+              <AllocateForm action={allocatePaymentAction} eventId={event.id} chamas={chamas} />
             ) : null
           }
         />
       </Card>
     </>
+  );
+}
+
+/** Chamas and their live members, for allocating a suspense payment to a member (phase 007). */
+async function chamaTargets(): Promise<ChamaTarget[]> {
+  const summaries = await listChamas();
+  const details = await Promise.all(summaries.map((c) => getChama(c.id)));
+  return details.flatMap((d) =>
+    d
+      ? [
+          {
+            id: d.id,
+            name: d.name,
+            members: (d.members ?? [])
+              .filter((m) => m.removed_at === null)
+              .map((m) => ({ user_id: m.user_id, name: m.name })),
+          },
+        ]
+      : [],
   );
 }

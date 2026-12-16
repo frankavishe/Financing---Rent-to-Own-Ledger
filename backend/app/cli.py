@@ -32,6 +32,20 @@ Co-buying (Phase 006):
     uv run python -m app.cli remove-co-buyer --agreement <uuid> --user <uuid> \
         --reason "Added by mistake"
 
+Chama escrow (Phase 007):
+    uv run python -m app.cli chama create --name "Kibaha Land Group" --admin 0756000101 \
+        --admin 0756000102 --admin 0756000103 --quorum 2
+    uv run python -m app.cli chama add-admin --chama <uuid> --phone 0756000104
+    uv run python -m app.cli chama remove-admin --chama <uuid> --user <uuid>
+    uv run python -m app.cli chama add-member --chama <uuid> --phone 0713000201
+    uv run python -m app.cli chama add-payee --name "Mzee Salum Land Sales" --kind land_seller \
+        --destination-kind mobile_money --destination 0713000123
+    uv run python -m app.cli chama verify-payee --payee <uuid>
+    uv run python -m app.cli chama revoke-payee --payee <uuid> --reason "Account closed"
+    uv run python -m app.cli chama list-requests --chama <uuid> [--status pending]
+    uv run python -m app.cli chama expire-requests   # persist overdue requests; safe to run daily
+    Deposits use simulate-payment with the member's Chama control number.
+
 When --password is omitted the password is prompted for (not echoed).
 Output never includes phone numbers or passwords.
 """
@@ -48,11 +62,13 @@ from sqlalchemy.orm import Session
 
 from app.adapters.payments import get_mock_provider
 from app.core.config import get_settings
+from app.domain import chama as chama_rules
 from app.domain import rto as rto_rules
 from app.domain.ledger import MAX_AMOUNT, AccountType, Line, Side
 from app.domain.phone import normalize_tz_phone
 from app.domain.roles import ALL_ROLES
 from app.domain.rto import parse_fee_pct
+from app.services import chama as chama_service
 from app.services import ledger as ledger_service
 from app.services import payments as payments_service
 from app.services import rto as rto_service
@@ -127,6 +143,36 @@ def _build_parser() -> argparse.ArgumentParser:
     remove.add_argument("--agreement", required=True, help="Agreement id (uuid)")
     remove.add_argument("--user", required=True, help="The co-buyer's user id (uuid)")
     remove.add_argument("--reason", required=True, help="Why, 3-500 characters")
+
+    chama = sub.add_parser("chama", help="Chama escrow commands")
+    csub = chama.add_subparsers(dest="chama_command", required=True)
+    c = csub.add_parser("create", help="Create a Chama with its admins and quorum")
+    c.add_argument("--name", required=True)
+    c.add_argument("--admin", action="append", required=True, help="Admin phone (repeat)")
+    c.add_argument("--quorum", required=True)
+    c = csub.add_parser("add-admin", help="Add an admin to a Chama")
+    c.add_argument("--chama", required=True, help="Chama id (uuid)")
+    c.add_argument("--phone", required=True)
+    c = csub.add_parser("remove-admin", help="Remove an admin from a Chama")
+    c.add_argument("--chama", required=True, help="Chama id (uuid)")
+    c.add_argument("--user", required=True, help="The admin's user id (uuid)")
+    c = csub.add_parser("add-member", help="Add a member and issue their control number")
+    c.add_argument("--chama", required=True, help="Chama id (uuid)")
+    c.add_argument("--phone", required=True)
+    c = csub.add_parser("add-payee", help="Add a payee (unverified)")
+    c.add_argument("--name", required=True)
+    c.add_argument("--kind", required=True, help="land_seller or surveyor")
+    c.add_argument("--destination-kind", required=True, help="mobile_money or bank_account")
+    c.add_argument("--destination", required=True)
+    c = csub.add_parser("verify-payee", help="Verify a payee")
+    c.add_argument("--payee", required=True, help="Payee id (uuid)")
+    c = csub.add_parser("revoke-payee", help="Revoke a verified payee")
+    c.add_argument("--payee", required=True, help="Payee id (uuid)")
+    c.add_argument("--reason", required=True, help="Why, 3-500 characters")
+    c = csub.add_parser("list-requests", help="List a Chama's disbursement requests")
+    c.add_argument("--chama", required=True, help="Chama id (uuid)")
+    c.add_argument("--status", choices=["pending", "executed", "rejected", "expired", "cancelled"])
+    csub.add_parser("expire-requests", help="Persist expiry of overdue pending requests")
     return parser
 
 
@@ -354,6 +400,114 @@ def _co_buyer_command(db: Session, args: argparse.Namespace) -> int:
     return 0
 
 
+# Refusals carry the API's messages (contracts/api.md); none names a phone or destination.
+_CHAMA_ERRORS: dict[type[Exception], str] = {
+    chama_service.ChamaNotFound: "Chama not found",
+    chama_service.DuplicateChamaName: "A Chama with that name already exists",
+    chama_service.DuplicateAdmin: "Each admin phone must be a different person",
+    chama_service.NotChamaAdmin: "Not an admin of this Chama",
+    chama_service.AlreadyAdmin: "Already an admin",
+    chama_service.AdminRemovalBlocked: "Removing this admin would make the quorum unreachable",
+    chama_service.AlreadyMember: "Already a member",
+    chama_service.PayeeNotFound: "Payee not found",
+    chama_service.PayeeNotVerified: "Payee is not verified",
+    chama_service.PayeeRevoked: "Payee is revoked",
+}
+
+
+def _chama_user(db: Session, raw_phone: str):
+    person = user_service.get_by_phone(db, normalize_tz_phone(raw_phone))
+    if person is None:
+        raise _UsageError("No user with that phone")
+    return person
+
+
+def _chama_command(db: Session, args: argparse.Namespace) -> int:  # noqa: PLR0911
+    op = args.chama_command
+    actor = {"actor_type": "operator", "actor_id": None}
+    try:
+        if op == "create":
+            admins = [_chama_user(db, phone) for phone in args.admin]
+            chama = chama_service.create_chama(
+                db,
+                name=args.name,
+                admins=admins,
+                quorum=_small_int(args.quorum, "quorum"),
+                **actor,
+            )
+            print(f"created chama {chama.id} ({chama.quorum} of {len(chama.admins)})")
+            return 0
+        if op in ("add-admin", "remove-admin"):
+            chama_id = _uuid(args.chama, "chama")
+            if op == "add-admin":
+                chama = chama_service.add_admin(
+                    db, chama_id=chama_id, user=_chama_user(db, args.phone), **actor
+                )
+            else:
+                chama = chama_service.remove_admin(
+                    db, chama_id=chama_id, user_id=_uuid(args.user, "user"), **actor
+                )
+            print(f"chama {chama.id} now has {len(chama.admins)} admins (quorum {chama.quorum})")
+            return 0
+        if op == "add-member":
+            _, control = chama_service.add_member(
+                db,
+                chama_id=_uuid(args.chama, "chama"),
+                user=_chama_user(db, args.phone),
+                **actor,
+            )
+            print(f"added member; control number {control.number}")
+            return 0
+        if op == "add-payee":
+            if args.kind not in chama_rules.PAYEE_KINDS:
+                raise _UsageError("kind must be land_seller or surveyor")
+            payee = chama_service.add_payee(
+                db,
+                name=args.name,
+                kind=args.kind,
+                destination_kind=args.destination_kind,
+                destination=args.destination,
+                **actor,
+            )
+            print(f"added payee {payee.id} (unverified)")
+            return 0
+        if op == "verify-payee":
+            payee = chama_service.verify_payee(db, payee_id=_uuid(args.payee, "payee"), **actor)
+            print(f"payee {payee.id} verified")
+            return 0
+        if op == "revoke-payee":
+            payee, cancelled = chama_service.revoke_payee(
+                db, payee_id=_uuid(args.payee, "payee"), reason=args.reason, **actor
+            )
+            print(f"payee {payee.id} revoked; {cancelled} pending requests cancelled")
+            return 0
+        if op == "list-requests":
+            chama = chama_service.get_chama(db, _uuid(args.chama, "chama"))
+            if chama is None:
+                raise chama_service.ChamaNotFound
+            requests = chama_service.list_requests(db, chama.id, args.status)
+            admin_ids = chama_service.live_admin_ids(db, chama.id)
+            for r in requests:
+                eligible = admin_ids - {r.requested_by_id}
+                approvals = sum(
+                    1
+                    for d in r.decisions
+                    if d.decision == "approve" and d.admin_user_id in eligible
+                )
+                status = chama_service.effective_status(r).value
+                print(f"{r.id} {status} TZS {r.amount:,} {approvals}/{chama.quorum} {r.payee.name}")
+            if not requests:
+                print("no requests")
+            return 0
+        count = chama_service.expire_requests(db)
+        print(f"expired {count} requests")
+        return 0
+    except tuple(_CHAMA_ERRORS) as exc:
+        return _fail(_CHAMA_ERRORS[type(exc)])
+    except chama_service.RoleMissing as exc:
+        return _fail(exc.message)
+
+
 def _fail(message: str) -> int:
     print(f"error: {message}", file=sys.stderr)
     return 1
@@ -379,6 +533,8 @@ def main(argv: Sequence[str] | None = None, session_factory: SessionFactory | No
             return _assess_late_command(db)
         if args.command in ("add-co-buyer", "remove-co-buyer"):
             return _co_buyer_command(db, args)
+        if args.command == "chama":
+            return _chama_command(db, args)
         if args.command == "create-user":
             name = args.name.strip()
             if not 2 <= len(name) <= 120:

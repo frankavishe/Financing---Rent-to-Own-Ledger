@@ -4,7 +4,7 @@ An alternative financing and rent-to-own ledger for Tanzania. It turns mobile-mo
 
 **Stack:** Next.js (frontend) · FastAPI + uv (backend) · PostgreSQL 16 in Docker Compose · built phase by phase with Spec Kit.
 
-> **📍 You are here:** Phases **001–006 are done**. Next up: **007 Chama multi-signature escrow** (not started).
+> **📍 You are here:** Phases **001–007 are done**. Next up: **008 Subdivision calculator + legal vault** (not started).
 
 ---
 
@@ -18,8 +18,8 @@ An alternative financing and rent-to-own ledger for Tanzania. It turns mobile-mo
 | 004 | Rent-to-own split & equity vesting | ✅ Done | `specs/004-rto-split-vesting` | `06076fa`, `63b564a` |
 | 005 | Missed-payment rules | ✅ Done | `specs/005-missed-payment-rules` | `ed0d73c` |
 | 006 | Co-buying cap table | ✅ Done | `specs/006-co-buying-cap-table` | `08fbe60` |
-| 007 | Chama multi-signature escrow | ⏭ Next | — | — |
-| 008 | Subdivision calculator + legal vault | ⬜ Planned | — | — |
+| 007 | Chama multi-signature escrow | ✅ Done | `specs/007-chama-multisig-escrow` | — |
+| 008 | Subdivision calculator + legal vault | ⏭ Next | — | — |
 | 009 | Alternative credit scoring | ⬜ Planned | — | — |
 | 010 | Lender portal | ⬜ Planned | — | — |
 | 011+ | Real integrations | ⬜ Planned | — | — |
@@ -64,15 +64,17 @@ An alternative financing and rent-to-own ledger for Tanzania. It turns mobile-mo
 - A real-time cap table, computed from the ledger, shows each co-buyer's contribution, share of equity and share of the property.
 - When an agreement ends, the escrow left is returned to the co-buyers in proportion to what they put in.
 
+### 007 — Chama multi-signature escrow ✅
+- Group land-pooling wallets: each Chama has a pool account, and each member pays in with their own control number.
+- Money goes out only to a verified payee (land seller, surveyor, ...) and only after M of N admins approve, each with a one-time SMS code (mocked). The requester can't approve their own request.
+- Requested amounts are reserved until they are paid, rejected, withdrawn, cancelled or expire (7 days), so the pool can't be promised twice.
+- Members see the pool and their contributions; admins see each member's total. No phone number or payee destination reaches Chama users.
+
 ---
 
 ## Upcoming phases
 
-### 007 — Chama multi-signature escrow ⏭ *Next*
-- Group land-pooling wallets for cooperatives and chamas.
-- Money goes out only to a verified land seller or surveyor, and only after a set quorum of Chama admins approve (OTP or app prompt).
-
-### 008 — Subdivision calculator + legal vault
+### 008 — Subdivision calculator + legal vault ⏭ *Next*
 - Map each member's contribution to square meters of the net subdivided plots, after deducting road and public-utility allowances.
 - Attach sale agreements, Ardhi search receipts and survey maps to the group's ledger timeline.
 

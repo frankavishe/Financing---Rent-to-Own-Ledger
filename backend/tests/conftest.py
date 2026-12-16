@@ -298,3 +298,92 @@ def scratch_database(revision: str = "head") -> Iterator[tuple[Engine, Config]]:
         with admin_engine.connect() as conn:
             conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
         admin_engine.dispose()
+
+
+# ---- chama helpers (Phase 007) -------------------------------------------------------------
+
+
+def make_chama(
+    db: Session, admins: int = 3, quorum: int = 2, name: str = "Kibaha Land Group", seed: int = 0
+):
+    """Create chama_admin users (distinct phones per `seed`) and a Chama they run.
+
+    Returns (chama, admin_users)."""
+    from app.services import chama as chama_service
+
+    users = [
+        make_user(db, ["chama_admin"], f"07560{seed:02d}{i:03d}", f"Admin{i} Mjumbe")
+        for i in range(admins)
+    ]
+    chama = chama_service.create_chama(
+        db, name=name, admins=users, quorum=quorum, actor_type="operator", actor_id=None
+    )
+    return chama, users
+
+
+def make_chama_member(
+    db: Session, chama, phone: str, name: str = "Mwajuma Said", roles=("chama_member",)
+):
+    """Create a member and add them to `chama` as an operator. Returns (user, control number)."""
+    from app.services import chama as chama_service
+
+    person = make_user(db, list(roles), phone, name)
+    _, control = chama_service.add_member(
+        db, chama_id=chama.id, user=person, actor_type="operator", actor_id=None
+    )
+    return person, control
+
+
+def make_payee(
+    db: Session,
+    verified: bool = True,
+    name: str = "Mzee Salum Land Sales",
+    destination: str = "0713000123",
+    kind: str = "land_seller",
+    destination_kind: str = "mobile_money",
+):
+    from app.services import chama as chama_service
+
+    payee = chama_service.add_payee(
+        db,
+        name=name,
+        kind=kind,
+        destination_kind=destination_kind,
+        destination=destination,
+        actor_type="operator",
+        actor_id=None,
+    )
+    if verified:
+        payee = chama_service.verify_payee(
+            db, payee_id=payee.id, actor_type="operator", actor_id=None
+        )
+    return payee
+
+
+def fund_chama(client: TestClient, number: str, amount: int, txn: str) -> dict:
+    """Pay `amount` into a Chama through the real webhook path (member's Chama number)."""
+    return simulate(client, number, amount, txn)
+
+
+def headers_for(client: TestClient, user) -> dict[str, str]:
+    return bearer(login_token(client, user.phone_e164))
+
+
+@pytest.fixture
+def sms():
+    """The mock SMS sender with an empty outbox."""
+    from app.adapters import sms as sms_adapter
+
+    sms_adapter.clear()
+    yield sms_adapter.get_sms_sender()
+    sms_adapter.clear()
+
+
+def last_code(sender, user) -> str:
+    """The latest one-time code texted to `user` (from the mock outbox)."""
+    import re
+
+    message = sender.messages(str(user.id))[0].message
+    match = re.search(r"code (\d{6})", message)
+    assert match is not None, message
+    return match.group(1)

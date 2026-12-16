@@ -33,6 +33,10 @@ class ControlNumber(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
     )
+    # Phase 007: set for a Chama member's number (tenant_user_id is then the member).
+    chama_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("chamas.id"), nullable=True
+    )
 
     tenant: Mapped[User] = relationship(lazy="joined")
     receipts_account: Mapped[LedgerAccount] = relationship(lazy="joined")
@@ -91,6 +95,10 @@ class SuspenseAllocation(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
+    )
+    # Phase 007: set when the event was allocated to a Chama (tenant_user_id is the member).
+    chama_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("chamas.id"), nullable=True
     )
 
     payment_event: Mapped[PaymentEvent] = relationship(back_populates="allocation")

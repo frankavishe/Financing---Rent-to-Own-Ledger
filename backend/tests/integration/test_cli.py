@@ -1,3 +1,5 @@
+import uuid
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -457,3 +459,129 @@ def test_co_buyer_refusals(db: Session, capsys) -> None:
         assert message in err
     for needle in ("715000666", "754222333", "713000444", "799999999"):
         assert needle not in err
+
+
+# ---- chama (phase 007) ---------------------------------------------------------------------
+
+
+def _chama_admins(db: Session) -> None:
+    from tests.conftest import make_user
+
+    for i in (1, 2, 3, 4):
+        make_user(db, ["chama_admin"], f"075630000{i}", f"Admin{i} Juma")
+
+
+def _created_id(out: str) -> str:
+    return out.split()[2]
+
+
+def test_chama_create_admins_and_members(db: Session, capsys) -> None:
+    from tests.conftest import make_user
+
+    _chama_admins(db)
+    admins = ["--admin", "0756300001", "--admin", "0756300002", "--admin", "0756300003"]
+    assert _run(db, "chama", "create", "--name", "Kibaha Land Group", *admins, "--quorum", "2") == 0
+    out = capsys.readouterr().out
+    assert out.strip().endswith("(2 of 3)")
+    chama_id = _created_id(out)
+
+    assert _run(db, "chama", "add-admin", "--chama", chama_id, "--phone", "0756300004") == 0
+    out = capsys.readouterr().out
+    assert out.strip() == f"chama {chama_id} now has 4 admins (quorum 2)"
+    admin = db.scalars(select(User).where(User.phone_e164 == "+255756300001")).one()
+    assert _run(db, "chama", "remove-admin", "--chama", chama_id, "--user", str(admin.id)) == 0
+    assert capsys.readouterr().out.strip() == f"chama {chama_id} now has 3 admins (quorum 2)"
+    # 2 of 3 left: another removal would make the quorum unreachable
+    other = db.scalars(select(User).where(User.phone_e164 == "+255756300002")).one()
+    assert _run(db, "chama", "remove-admin", "--chama", chama_id, "--user", str(other.id)) == 1
+    err = capsys.readouterr().err
+    assert "quorum unreachable" in err
+
+    make_user(db, ["chama_member"], "0713300001", "Mwajuma Said")
+    assert _run(db, "chama", "add-member", "--chama", chama_id, "--phone", "0713300001") == 0
+    out = capsys.readouterr().out
+    assert out.startswith("added member; control number ")
+    assert _run(db, "chama", "add-member", "--chama", chama_id, "--phone", "0713300001") == 1
+    captured = capsys.readouterr()
+    assert "Already a member" in captured.err
+    for text_out in (out, captured.err):
+        assert "0713300001" not in text_out and "713300001" not in text_out
+
+
+def test_chama_create_refusals(db: Session, capsys) -> None:
+    _chama_admins(db)
+    two = ["--admin", "0756300001", "--admin", "0756300002"]
+    assert _run(db, "chama", "create", "--name", "Kibaha", *two, "--quorum", "2") == 1
+    assert "Quorum must be at least 2" in capsys.readouterr().err
+    three = [*two, "--admin", "0756300009"]
+    assert _run(db, "chama", "create", "--name", "Kibaha", *three, "--quorum", "2") == 1
+    assert "No user with that phone" in capsys.readouterr().err
+
+
+def test_chama_payees_and_requests(db: Session, capsys) -> None:
+    from datetime import timedelta
+
+    from app.services import chama as chama_service
+    from tests.conftest import make_chama
+
+    add = [
+        "chama",
+        "add-payee",
+        "--name",
+        "Mzee Salum Land Sales",
+        "--kind",
+        "land_seller",
+        "--destination-kind",
+        "mobile_money",
+        "--destination",
+        "0713000123",
+    ]
+    assert _run(db, *add) == 0
+    out = capsys.readouterr().out
+    assert out.strip().endswith("(unverified)")
+    assert "713000123" not in out
+    payee_id = out.split()[2]
+    assert _run(db, "chama", "verify-payee", "--payee", payee_id) == 0
+    assert capsys.readouterr().out.strip() == f"payee {payee_id} verified"
+
+    chama, admins = make_chama(db, seed=7)
+    # fund the pool directly with a manual entry so a request can be made
+    from app.domain.ledger import Line, Side
+    from app.services import ledger as ledger_service
+
+    clearing = ledger_service.get_account_by_code(db, "1100")
+    ledger_service.post_entry(
+        db,
+        lines=[
+            Line(clearing.id, Side.DEBIT, 1_000_000),
+            Line(chama.pool_account_id, Side.CREDIT, 1_000_000),
+        ],
+        description="Opening pool",
+        source_ref="ADJ-CHAMA-CLI",
+        actor_type="operator",
+        actor_id=None,
+    )
+    request = chama_service.create_request(
+        db,
+        chama_id=chama.id,
+        admin=admins[0],
+        payee_id=uuid.UUID(payee_id),
+        amount=400_000,
+        purpose="Survey deposit",
+    )
+    assert _run(db, "chama", "list-requests", "--chama", str(chama.id)) == 0
+    line = capsys.readouterr().out.strip()
+    assert line == f"{request.id} pending TZS 400,000 0/2 Mzee Salum Land Sales"
+
+    assert _run(db, "chama", "expire-requests") == 0
+    assert capsys.readouterr().out.strip() == "expired 0 requests"
+    chama_service.expire_requests(db, now=request.expires_at + timedelta(seconds=1))
+    assert _run(db, "chama", "list-requests", "--chama", str(chama.id), "--status", "expired") == 0
+    assert " expired " in capsys.readouterr().out
+
+    assert _run(db, "chama", "revoke-payee", "--payee", payee_id, "--reason", "Closed") == 0
+    assert (
+        capsys.readouterr().out.strip() == f"payee {payee_id} revoked; 0 pending requests cancelled"
+    )
+    assert _run(db, "chama", "verify-payee", "--payee", payee_id) == 1
+    assert "Payee is revoked" in capsys.readouterr().err

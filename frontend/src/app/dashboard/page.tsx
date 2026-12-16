@@ -91,6 +91,14 @@ async function Account() {
             My properties
           </Link>
         ) : null}
+        {user.roles.includes("chama_admin") || user.roles.includes("chama_member") ? (
+          <Link
+            href="/chama"
+            className="rounded-md bg-emerald-800 px-3 py-1.5 font-medium text-white hover:bg-emerald-900"
+          >
+            My Chamas
+          </Link>
+        ) : null}
         {user.roles.includes("platform_admin") ? (
           <>
             <Link
@@ -110,6 +118,18 @@ async function Account() {
               className="rounded-md border border-stone-300 px-3 py-1.5 hover:bg-stone-100"
             >
               Agreements desk
+            </Link>
+            <Link
+              href="/admin/chamas"
+              className="rounded-md border border-stone-300 px-3 py-1.5 hover:bg-stone-100"
+            >
+              Chamas
+            </Link>
+            <Link
+              href="/admin/payees"
+              className="rounded-md border border-stone-300 px-3 py-1.5 hover:bg-stone-100"
+            >
+              Payees
             </Link>
           </>
         ) : null}

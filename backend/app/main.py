@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import auth, health, ledger, payments, rto
+from app.api import auth, chama, health, ledger, payments, rto
 from app.core.config import get_settings
 
 
@@ -24,6 +24,8 @@ def create_app() -> FastAPI:
     app.include_router(ledger.router)
     app.include_router(payments.router)
     app.include_router(rto.router)
+    app.include_router(chama.router)
+    app.include_router(chama.payees_router)
     return app
 
 

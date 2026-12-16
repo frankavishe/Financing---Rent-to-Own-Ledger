@@ -8,6 +8,8 @@ DB-level balance and immutability guarantees from 0002 apply. Idempotency is lay
 
 A credit to a tenant with an active rent-to-own agreement is split (services.rto) inside the
 same transaction as the receipt or allocation, so it is never durable but unsplit (phase 004).
+A credit to a Chama member's number (phase 007) is attributed to them with a chama_deposits row
+instead, in the same transaction.
 
 Phone numbers never reach logs, audit details or ledger descriptions (constitution VII).
 """
@@ -24,6 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.adapters.payments import MockMobileMoneyProvider, PaymentProvider
+from app.domain import chama as chama_rules
 from app.domain.ledger import AccountType, Line, Side, SourceType
 from app.domain.payments import (
     InboundPayment,
@@ -35,9 +38,11 @@ from app.domain.payments import (
     normalize_control_number,
 )
 from app.domain.roles import Role
+from app.models.chama import Chama
 from app.models.ledger import LedgerAccount
 from app.models.payments import ControlNumber, PaymentEvent, SuspenseAllocation
 from app.models.user import User
+from app.services import chama as chama_service
 from app.services import ledger as ledger_service
 from app.services import rto as rto_service
 from app.services.audit import ActorType, record_audit
@@ -141,7 +146,9 @@ def ensure_receipts_account(
 def active_control_number(db: Session, tenant_id: uuid.UUID) -> ControlNumber | None:
     return db.scalars(
         select(ControlNumber).where(
-            ControlNumber.tenant_user_id == tenant_id, ControlNumber.is_active.is_(True)
+            ControlNumber.tenant_user_id == tenant_id,
+            ControlNumber.is_active.is_(True),
+            ControlNumber.chama_id.is_(None),  # Chama numbers (phase 007) are separate
         )
     ).one_or_none()
 
@@ -194,6 +201,75 @@ def issue_control_number(
         db.refresh(control)
         return control, True
     raise RuntimeError("could not allocate a unique control number")
+
+
+def issue_chama_control_number(
+    db: Session, *, member: User, chama: Chama, actor_type: ActorType, actor_id: uuid.UUID | None
+) -> ControlNumber:
+    """Issue a member's control number for one Chama, crediting its pool (phase 007, R2).
+
+    Runs in the caller's transaction (the caller holds the Chama lock and commits). Returns the
+    active number if one exists.
+    """
+    existing = _active_chama_number(db, member.id, chama.id)
+    if existing is not None:
+        return existing
+    for _ in range(_ISSUE_ATTEMPTS):
+        control = ControlNumber(
+            number=generate_control_number(),
+            tenant_user_id=member.id,
+            receipts_account_id=chama.pool_account_id,
+            chama_id=chama.id,
+        )
+        try:
+            with db.begin_nested():
+                db.add(control)
+                db.flush()
+        except IntegrityError:
+            existing = _active_chama_number(db, member.id, chama.id)
+            if existing is not None:
+                return existing
+            continue  # a number collision: retry
+        record_audit(
+            db,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="payments.control_number_issued",
+            entity_type="control_number",
+            entity_id=str(control.id),
+            details={
+                "number": control.number,
+                "tenant_user_id": str(member.id),
+                "chama_id": str(chama.id),
+                "receipts_account_code": chama.pool_account.code,
+            },
+        )
+        return control
+    raise RuntimeError("could not allocate a unique control number")
+
+
+def _active_chama_number(
+    db: Session, member_id: uuid.UUID, chama_id: uuid.UUID
+) -> ControlNumber | None:
+    return db.scalars(
+        select(ControlNumber).where(
+            ControlNumber.tenant_user_id == member_id,
+            ControlNumber.chama_id == chama_id,
+            ControlNumber.is_active.is_(True),
+        )
+    ).one_or_none()
+
+
+def deactivate_chama_control_number(
+    db: Session, *, member_id: uuid.UUID, chama_id: uuid.UUID
+) -> ControlNumber | None:
+    """Deactivate a removed member's Chama number, in the caller's transaction. Later
+    payments to it go to suspense (it no longer matches)."""
+    control = _active_chama_number(db, member_id, chama_id)
+    if control is not None:
+        control.is_active = False
+        db.flush()
+    return control
 
 
 # ---- intake --------------------------------------------------------------------------------
@@ -380,7 +456,11 @@ def ingest(
         return _duplicate(db, twin, amount, reference)
 
     db.refresh(event)
-    if payment is not None and control is not None:
+    if payment is not None and control is not None and control.chama_id is not None:
+        chama_service.record_deposit(
+            db, event=event, chama_id=control.chama_id, member_user_id=control.tenant_user_id
+        )
+    elif payment is not None and control is not None:
         rto_service.split_for_event(
             db,
             event_id=event.id,
@@ -529,6 +609,98 @@ def allocate_suspense(
         entity_id=str(event.id),
         details={
             "tenant_user_id": str(tenant.id),
+            "entry_no": entry.entry_no,
+            "amount": event.amount,
+        },
+    )
+    db.commit()
+    db.refresh(event)
+    return event
+
+
+def allocate_suspense_to_chama(
+    db: Session,
+    *,
+    event_id: uuid.UUID,
+    chama_id: uuid.UUID,
+    member_id: uuid.UUID,
+    note: str,
+    actor_type: ActorType,
+    actor_id: uuid.UUID | None,
+) -> PaymentEvent:
+    """Credit a suspense payment to a Chama member's contribution (phase 007, R3).
+
+    Posts Dr 2900 / Cr pool with the same `alloc:<event>` key as a tenant allocation, so an
+    event is allocated at most once either way. Raises PaymentNotFoundError,
+    NotInSuspenseError, AlreadyAllocatedError, chama.ChamaNotFound, chama.NotMember or
+    ChamaRuleError (note).
+    """
+    event = db.get(PaymentEvent, event_id)
+    if event is None:
+        raise PaymentNotFoundError
+    if event.outcome != Outcome.SUSPENSE.value or event.amount is None:
+        raise NotInSuspenseError
+    if _allocation_for(db, event.id) is not None:
+        raise AlreadyAllocatedError
+    chama = chama_service.get_chama(db, chama_id)
+    if chama is None:
+        raise chama_service.ChamaNotFound
+    if chama_service.live_member(db, chama.id, member_id) is None:
+        raise chama_service.NotMember
+    note = chama_rules.validate_text(note, "Note", 3, 200)
+
+    suspense = _system_account(db, SUSPENSE_CODE)
+    try:
+        entry, _ = ledger_service.post_entry(
+            db,
+            lines=[
+                Line(suspense.id, Side.DEBIT, event.amount),
+                Line(chama.pool_account_id, Side.CREDIT, event.amount),
+            ],
+            description=f"Allocation of {event.provider_txn_id} to {chama.name}: {note}"[:200],
+            source_type=SourceType.SUSPENSE_ALLOCATION,
+            source_ref=f"alloc:{event.id}",
+            actor_type=actor_type,
+            actor_id=actor_id,
+            commit=False,
+        )
+    except ledger_service.IdempotencyConflictError:
+        raise AlreadyAllocatedError from None
+    allocation = SuspenseAllocation(
+        payment_event_id=event.id,
+        tenant_user_id=member_id,
+        chama_id=chama.id,
+        note=note,
+        journal_entry_id=entry.id,
+        actor_type=actor_type,
+        actor_id=actor_id,
+    )
+    try:
+        with db.begin_nested():
+            db.add(allocation)
+            db.flush()
+    except IntegrityError:
+        raise AlreadyAllocatedError from None
+    chama_service.record_deposit(
+        db,
+        event=event,
+        chama_id=chama.id,
+        member_user_id=member_id,
+        via="allocation",
+        entry=entry,
+        actor_type=actor_type,
+        actor_id=actor_id,
+    )
+    record_audit(
+        db,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        action="payments.suspense_allocated",
+        entity_type="payment_event",
+        entity_id=str(event.id),
+        details={
+            "tenant_user_id": str(member_id),
+            "chama_id": str(chama.id),
             "entry_no": entry.entry_no,
             "amount": event.amount,
         },
