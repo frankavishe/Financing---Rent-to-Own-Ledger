@@ -6,6 +6,9 @@ DB-level balance and immutability guarantees from 0002 apply. Idempotency is lay
 - events: (provider, provider_txn_id) is unique
 - allocations: payment_event_id is unique, ledger source_ref = "alloc:<event_id>"
 
+A credit to a tenant with an active rent-to-own agreement is split (services.rto) inside the
+same transaction as the receipt or allocation, so it is never durable but unsplit (phase 004).
+
 Phone numbers never reach logs, audit details or ledger descriptions (constitution VII).
 """
 
@@ -14,6 +17,7 @@ import secrets
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -35,6 +39,7 @@ from app.models.ledger import LedgerAccount
 from app.models.payments import ControlNumber, PaymentEvent, SuspenseAllocation
 from app.models.user import User
 from app.services import ledger as ledger_service
+from app.services import rto as rto_service
 from app.services.audit import ActorType, record_audit
 
 CLEARING_CODE = "1100"
@@ -262,6 +267,7 @@ def _post_receipt(db: Session, payment: InboundPayment, control: ControlNumber |
         source_ref=f"{payment.provider}:{payment.provider_txn_id}",
         actor_type="system",
         actor_id=None,
+        commit=False,  # committed with the payment event (and RTO split) in ingest()
     )
     return entry
 
@@ -314,6 +320,7 @@ def ingest(
     if existing is not None:
         return _duplicate(db, existing, amount, reference)
 
+    control: ControlNumber | None = None
     if payment is not None:
         control = _match(db, payment.control_number_raw)
         try:
@@ -364,6 +371,18 @@ def ingest(
         return _duplicate(db, twin, amount, reference)
 
     db.refresh(event)
+    if payment is not None and control is not None:
+        rto_service.split_for_event(
+            db,
+            event_id=event.id,
+            provider_txn_id=txn_id,
+            amount=payment.amount,
+            tenant_id=control.tenant_user_id,
+            receipts_account_id=control.receipts_account_id,
+            as_of=event.received_at,
+            actor_type="system",
+            actor_id=None,
+        )
     record_audit(
         db,
         actor_type="system",
@@ -452,6 +471,7 @@ def allocate_suspense(
             source_ref=f"alloc:{event.id}",
             actor_type=actor_type,
             actor_id=actor_id,
+            commit=False,  # committed with the allocation row (and RTO split) below
         )
     except ledger_service.IdempotencyConflictError:
         raise AlreadyAllocatedError from None  # a concurrent allocation won
@@ -473,6 +493,17 @@ def allocate_suspense(
     except IntegrityError:
         raise AlreadyAllocatedError from None
 
+    rto_service.split_for_event(
+        db,
+        event_id=event.id,
+        provider_txn_id=event.provider_txn_id,
+        amount=event.amount,
+        tenant_id=tenant.id,
+        receipts_account_id=account.id,
+        as_of=datetime.now(UTC),
+        actor_type=actor_type,
+        actor_id=actor_id,
+    )
     record_audit(
         db,
         actor_type=actor_type,

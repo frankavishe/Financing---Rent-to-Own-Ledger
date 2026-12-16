@@ -156,3 +156,55 @@ def signed_webhook(client: TestClient, payload: dict, *, signature: str | None =
         headers = {"X-Mock-Signature": signature} if signature else {}
     headers["Content-Type"] = "application/json"
     return client.post("/payments/webhooks/mock", content=raw, headers=headers)
+
+
+# ---- rent-to-own helpers (Phase 004) -------------------------------------------------------
+
+
+def make_landlord(db: Session, phone: str = "0754222333", name: str = "Baraka Mushi"):
+    return make_user(db, ["landlord"], phone, name)
+
+
+def make_agreement(
+    db: Session,
+    tenant,
+    landlord,
+    *,
+    price: int = 60_000_000,
+    rent: int = 200_000,
+    start=None,
+    label: str = "Kigamboni plot 12, house B",
+):
+    """Create an agreement through the service, as an operator. `start` defaults to today (Dar)."""
+    from datetime import UTC, datetime
+
+    from app.domain.rto import dar_date
+    from app.services import rto as rto_service
+
+    return rto_service.create_agreement(
+        db,
+        tenant=tenant,
+        landlord=landlord,
+        property_label=label,
+        purchase_price=price,
+        monthly_rent=rent,
+        start_date=start or dar_date(datetime.now(UTC)),
+        actor_type="operator",
+        actor_id=None,
+    )
+
+
+def issue_number(db: Session, tenant) -> str:
+    from app.services import payments as payments_service
+
+    control, _ = payments_service.issue_control_number(
+        db, tenant=tenant, actor_type="operator", actor_id=None
+    )
+    return control.number
+
+
+def simulate(client: TestClient, number: str, amount: int, txn_id: str) -> dict:
+    """Send a signed mock notification paying `amount` against control number `number`."""
+    r = signed_webhook(client, mock_payload(transaction_id=txn_id, reference=number, amount=amount))
+    assert r.status_code == 200, r.text
+    return r.json()

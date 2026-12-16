@@ -38,3 +38,5 @@
   002 and 003. They are not implementation choices.
 - US5's "apply unapplied credit" was added to cover tenants who paid before their agreement was
   recorded. It is P2, so it can be cut at review without affecting US1–US3.
+- Implementation validated 2026-12-16: quickstart scenarios 1–10 passed (30/30 checks) against
+  a running stack on a scratch database; backend 275 tests and frontend 45 tests green.

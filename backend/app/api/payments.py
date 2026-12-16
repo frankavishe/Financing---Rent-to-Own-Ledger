@@ -24,6 +24,7 @@ from app.schemas.payments import (
     SimulateIn,
 )
 from app.services import payments as payments_service
+from app.services import rto as rto_service
 from app.services import users as user_service
 
 router = APIRouter(prefix="/payments", tags=["payments"])
@@ -49,7 +50,7 @@ def _control_out(control: ControlNumber) -> ControlNumberOut:
     )
 
 
-def _event_out(event: PaymentEvent) -> PaymentEventOut:
+def _event_out(event: PaymentEvent, split_entry_no: int | None = None) -> PaymentEventOut:
     return PaymentEventOut(
         id=event.id,
         provider=event.provider,
@@ -66,20 +67,24 @@ def _event_out(event: PaymentEvent) -> PaymentEventOut:
         allocation_entry_no=(
             event.allocation.journal_entry.entry_no if event.allocation is not None else None
         ),
+        split_entry_no=split_entry_no,
     )
 
 
-def _events_out(events: Sequence[PaymentEvent]) -> list[PaymentEventOut]:
-    return [_event_out(e) for e in events]
+def _events_out(db: Session, events: Sequence[PaymentEvent]) -> list[PaymentEventOut]:
+    splits = rto_service.split_entry_nos(db, [e.id for e in events])
+    return [_event_out(e, splits.get(e.id)) for e in events]
 
 
-def _ingest_out(result: payments_service.IngestOutcome) -> IngestResult:
+def _ingest_out(db: Session, result: payments_service.IngestOutcome) -> IngestResult:
+    splits = rto_service.split_entry_nos(db, [result.event.id])
     return IngestResult(
         event_id=result.event.id,
         outcome=result.outcome,
         duplicate=result.duplicate,
         mismatch=result.mismatch,
         entry_no=result.entry_no,
+        split_entry_no=splits.get(result.event.id),
     )
 
 
@@ -121,7 +126,7 @@ async def mock_webhook(request: Request, db: Session = Depends(get_db)) -> Inges
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Malformed notification"
         ) from None
-    return _ingest_out(result)
+    return _ingest_out(db, result)
 
 
 # ---- control numbers -----------------------------------------------------------------------
@@ -171,7 +176,7 @@ def my_receipts(
     db: Session = Depends(get_db),
 ) -> PaymentEventPage:
     events, total = payments_service.my_receipts(db, user, limit=limit, offset=offset)
-    return PaymentEventPage(items=_events_out(events), total=total, limit=limit, offset=offset)
+    return PaymentEventPage(items=_events_out(db, events), total=total, limit=limit, offset=offset)
 
 
 # ---- payments desk -------------------------------------------------------------------------
@@ -187,7 +192,7 @@ def list_events(
 ) -> PaymentEventPage:
     events, total = payments_service.list_events(db, status=status_, limit=limit, offset=offset)
     return PaymentEventPage(
-        items=_events_out(events),
+        items=_events_out(db, events),
         total=total,
         limit=limit,
         offset=offset,
@@ -233,7 +238,7 @@ def allocate(
         ) from None
     except payments_service.NotATenantError:
         raise _NOT_TENANT from None
-    return _event_out(event)
+    return _event_out(event, rto_service.split_entry_nos(db, [event.id]).get(event.id))
 
 
 @router.post("/simulate", response_model=IngestResult)
@@ -254,4 +259,4 @@ def simulate(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Simulator disabled"
         ) from None
-    return _ingest_out(result)
+    return _ingest_out(db, result)

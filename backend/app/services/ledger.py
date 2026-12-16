@@ -230,8 +230,12 @@ def post_entry(
     source_ref: str,
     actor_type: ActorType,
     actor_id: uuid.UUID | None,
+    commit: bool = True,
 ) -> tuple[JournalEntry, bool]:
     """Post a balanced entry. Returns (entry, created); created is False for an exact replay.
+
+    With commit=False the entry and its audit row are flushed but the caller owns the commit,
+    so related writes (payment event, RTO split, ...) land in the same transaction.
 
     Raises LedgerRuleError (incl. AccountUnavailableError) or IdempotencyConflictError.
     """
@@ -277,7 +281,10 @@ def post_entry(
             "total": debits,
         },
     )
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return entry, True
 
 

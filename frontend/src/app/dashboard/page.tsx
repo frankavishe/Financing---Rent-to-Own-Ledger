@@ -75,6 +75,22 @@ async function Account() {
         >
           Payments
         </Link>
+        {user.roles.includes("tenant") ? (
+          <Link
+            href="/home"
+            className="rounded-md bg-emerald-800 px-3 py-1.5 font-medium text-white hover:bg-emerald-900"
+          >
+            My home
+          </Link>
+        ) : null}
+        {user.roles.includes("landlord") ? (
+          <Link
+            href="/landlord"
+            className="rounded-md bg-emerald-800 px-3 py-1.5 font-medium text-white hover:bg-emerald-900"
+          >
+            My properties
+          </Link>
+        ) : null}
         {user.roles.includes("platform_admin") ? (
           <>
             <Link
@@ -88,6 +104,12 @@ async function Account() {
               className="rounded-md border border-stone-300 px-3 py-1.5 hover:bg-stone-100"
             >
               Payments desk
+            </Link>
+            <Link
+              href="/admin/agreements"
+              className="rounded-md border border-stone-300 px-3 py-1.5 hover:bg-stone-100"
+            >
+              Agreements desk
             </Link>
           </>
         ) : null}

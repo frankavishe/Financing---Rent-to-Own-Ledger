@@ -47,7 +47,9 @@ uv run python -m app.cli grant-role --phone 0712345678 --role platform_admin
 
 Validation guides: Phase 001
 [`specs/001-foundation-auth/quickstart.md`](specs/001-foundation-auth/quickstart.md), Phase 002
-[`specs/002-double-entry-ledger/quickstart.md`](specs/002-double-entry-ledger/quickstart.md).
+[`specs/002-double-entry-ledger/quickstart.md`](specs/002-double-entry-ledger/quickstart.md), Phase 003
+[`specs/003-payments-intake/quickstart.md`](specs/003-payments-intake/quickstart.md), Phase 004
+[`specs/004-rto-split-vesting/quickstart.md`](specs/004-rto-split-vesting/quickstart.md).
 
 ## Ledger (Phase 002)
 
@@ -100,6 +102,39 @@ uv run python -m app.cli issue-control-number --phone 0712345678
 uv run python -m app.cli simulate-payment --control-number <number> --amount 250000 [--txn-id SIM-1]
 ```
 
+## Rent-to-own split and equity vesting (Phase 004)
+
+An admin sets up an agreement between a tenant and a landlord for one property: purchase price,
+monthly rent and start date. The terms can never be edited, and a tenant has at most one active
+agreement. Creating it opens two liability accounts:
+
+- `2200-<agreement>` **Equity escrow**, owned by the tenant: the equity they have paid.
+- `2300-<landlord>` **Rent payable**, owned by the landlord: one account per landlord.
+
+Every payment credited to such a tenant, whether matched or allocated from suspense, is split in
+the same database transaction as the receipt:
+
+1. Rent owed is paid first. Rent for a month falls due on the start day of that month (clamped
+   to the month's last day; Dar es Salaam dates).
+2. The rest goes to equity, up to the purchase price.
+3. Anything beyond that stays in the tenant's receipts (`2100-…`) as **unapplied credit**, which
+   an admin can apply later.
+
+The split entry debits receipts and credits rent payable and escrow (`source_type rto_split`,
+reference `split:<event>` or `apply:<agreement>:<n>`). Replays never split twice, and concurrent
+payments for one agreement are serialized. Ownership % is escrow ÷ price, rounded down to 0.01.
+
+- **Web:** tenants see their ownership, figures and split history at `/home`. Landlords see
+  their agreements (names only, no phone numbers) at `/landlord`. Platform admins create and
+  open agreements and apply unapplied credit at `/admin/agreements`.
+- **API:** `/rto/*` (see [`contracts/api.md`](specs/004-rto-split-vesting/contracts/api.md)).
+  Payment events now carry `split_entry_no`.
+- **Operator CLI** (from `backend/`):
+
+```powershell
+uv run python -m app.cli create-agreement --tenant-phone 0712345123 --landlord-phone 0754222333 --property "Kibaha unit 3" --price 30000000 --rent 150000 --start 2027-01-01
+```
+
 ## Checks
 
 | Where | Command |
@@ -125,8 +160,8 @@ The project owner reviews, commits and pushes every phase.
 | 001 | Foundation & phone + password auth with roles | ✅ |
 | 002 | Core double-entry ledger | ✅ |
 | 003 | Payments intake (mocked mobile money, control numbers) | ✅ |
-| 004 | Rent-to-own contracts: payment split + equity vesting | next |
-| 005 | RTO missed-payment rules | |
+| 004 | Rent-to-own contracts: payment split + equity vesting | ✅ |
+| 005 | RTO missed-payment rules | next |
 | 006 | Co-buying cap table | |
 | 007 | Chama land pooling + multi-sig approvals | |
 | 008 | Subdivision calculator + legal vault | |

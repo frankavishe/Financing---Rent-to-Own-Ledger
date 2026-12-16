@@ -17,6 +17,11 @@ Payments (Phase 003):
     uv run python -m app.cli simulate-payment --control-number 912345678903 --amount 250000 \
         [--txn-id SIM-1]          # development only; disabled when APP_ENV=production
 
+Rent-to-own (Phase 004):
+    uv run python -m app.cli create-agreement --tenant-phone 0712345123 \
+        --landlord-phone 0754222333 --property "Kigamboni plot 12" --price 60000000 \
+        --rent 200000 --start 2027-01-05
+
 When --password is omitted the password is prompted for (not echoed).
 Output never includes phone numbers or passwords.
 """
@@ -26,6 +31,7 @@ import getpass
 import re
 import sys
 from collections.abc import Callable, Sequence
+from datetime import date
 
 from sqlalchemy.orm import Session
 
@@ -36,6 +42,7 @@ from app.domain.phone import normalize_tz_phone
 from app.domain.roles import ALL_ROLES
 from app.services import ledger as ledger_service
 from app.services import payments as payments_service
+from app.services import rto as rto_service
 from app.services import users as user_service
 
 SessionFactory = Callable[[], Session]
@@ -81,6 +88,14 @@ def _build_parser() -> argparse.ArgumentParser:
     simulate.add_argument("--control-number", required=True)
     simulate.add_argument("--amount", required=True, help="Whole shillings")
     simulate.add_argument("--txn-id", help="Provider transaction id (default: random SIM-...)")
+
+    agreement = sub.add_parser("create-agreement", help="Create a rent-to-own agreement")
+    agreement.add_argument("--tenant-phone", required=True)
+    agreement.add_argument("--landlord-phone", required=True)
+    agreement.add_argument("--property", required=True, help="Property label, 3-120 characters")
+    agreement.add_argument("--price", required=True, help="Purchase price, whole shillings")
+    agreement.add_argument("--rent", required=True, help="Monthly rent, whole shillings")
+    agreement.add_argument("--start", required=True, help="Start date, YYYY-MM-DD")
     return parser
 
 
@@ -194,6 +209,39 @@ def _payments_command(db: Session, args: argparse.Namespace) -> int:
     return 0
 
 
+def _whole_shillings(raw: str, label: str) -> int:
+    raw = raw.strip()
+    if not raw.isdigit() or not 0 < int(raw) <= MAX_AMOUNT:
+        raise _UsageError(f"{label} must be a positive whole number of shillings")
+    return int(raw)
+
+
+def _rto_command(db: Session, args: argparse.Namespace) -> int:
+    tenant = user_service.get_by_phone(db, normalize_tz_phone(args.tenant_phone))
+    if tenant is None:
+        raise _UsageError("tenant not found")
+    landlord = user_service.get_by_phone(db, normalize_tz_phone(args.landlord_phone))
+    if landlord is None:
+        raise _UsageError("landlord not found")
+    try:
+        start = date.fromisoformat(args.start.strip())
+    except ValueError:
+        raise _UsageError("start must be a date in YYYY-MM-DD form") from None
+    agreement = rto_service.create_agreement(
+        db,
+        tenant=tenant,
+        landlord=landlord,
+        property_label=args.property,
+        purchase_price=_whole_shillings(args.price, "price"),
+        monthly_rent=_whole_shillings(args.rent, "rent"),
+        start_date=start,
+        actor_type="operator",
+        actor_id=None,
+    )
+    print(f"agreement {agreement.id} escrow {agreement.escrow_account.code}")
+    return 0
+
+
 def _fail(message: str) -> int:
     print(f"error: {message}", file=sys.stderr)
     return 1
@@ -213,6 +261,8 @@ def main(argv: Sequence[str] | None = None, session_factory: SessionFactory | No
             return _ledger_command(db, args)
         if args.command in ("issue-control-number", "simulate-payment"):
             return _payments_command(db, args)
+        if args.command == "create-agreement":
+            return _rto_command(db, args)
         if args.command == "create-user":
             name = args.name.strip()
             if not 2 <= len(name) <= 120:
@@ -232,7 +282,7 @@ def main(argv: Sequence[str] | None = None, session_factory: SessionFactory | No
         else:
             print(f"user {user.id} already has {args.role}; nothing changed")
         return 0
-    except ValueError as exc:  # invalid phone, or a ledger rule (LedgerRuleError)
+    except ValueError as exc:  # invalid phone, a ledger rule or agreement terms (InvalidTerms)
         return _fail(str(exc))
     except user_service.InvalidRoleError as exc:
         return _fail(f"unknown role: {exc}. Allowed: {', '.join(ALL_ROLES)}")
@@ -252,6 +302,14 @@ def main(argv: Sequence[str] | None = None, session_factory: SessionFactory | No
         return _fail("a reversal cannot be reversed")
     except payments_service.NotATenantError:
         return _fail("user is not a tenant")
+    except rto_service.SamePartyError:
+        return _fail("tenant and landlord must differ")
+    except rto_service.NotATenantError:
+        return _fail("user is not a tenant")
+    except rto_service.NotALandlordError:
+        return _fail("user is not a landlord")
+    except rto_service.AgreementExistsError:
+        return _fail("tenant already has an active agreement")
     except payments_service.SimulatorDisabledError:
         return _fail("payment simulator is disabled (APP_ENV=production?)")
     finally:

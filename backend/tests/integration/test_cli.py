@@ -262,3 +262,61 @@ def test_simulate_payment_disabled(db: Session, capsys, monkeypatch) -> None:
     monkeypatch.setattr("app.cli.get_settings", lambda: prod)
     assert _run(db, "simulate-payment", "--control-number", "x", "--amount", "5") == 1
     assert "disabled" in capsys.readouterr().err
+
+
+# ---- rent-to-own (Phase 004) ---------------------------------------------------------------
+
+
+def _rto_parties(db: Session):
+    from tests.conftest import make_landlord, make_tenant
+
+    return make_tenant(db, "0715000666"), make_landlord(db, "0754222333")
+
+
+def _create_agreement(db: Session, *extra: str, price: str = "30000000") -> int:
+    return _run(
+        db,
+        "create-agreement",
+        "--tenant-phone",
+        "0715000666",
+        "--landlord-phone",
+        "0754222333",
+        "--property",
+        "Kibaha unit 3",
+        "--price",
+        price,
+        "--rent",
+        "150000",
+        "--start",
+        "2027-01-01",
+        *extra,
+    )
+
+
+def test_create_agreement(db: Session, capsys) -> None:
+    from app.models import RtoAgreement
+
+    _rto_parties(db)
+    assert _create_agreement(db) == 0
+    out = capsys.readouterr().out
+    agreement = db.scalars(select(RtoAgreement)).one()
+    assert out.strip() == f"agreement {agreement.id} escrow 2200-{agreement.id.hex[:12]}"
+    for needle in ("715000666", "754222333"):
+        assert needle not in out
+    [audit] = _audit(db, "rto.agreement_created")
+    assert audit.actor_type == "operator" and audit.actor_id is None
+
+
+def test_create_agreement_errors(db: Session, capsys) -> None:
+    _rto_parties(db)
+    assert _create_agreement(db) == 0
+    assert _create_agreement(db) == 1  # duplicate active agreement
+    err = capsys.readouterr().err
+    assert "already has an active agreement" in err
+    assert _create_agreement(db, price="100000") == 1  # rent >= price
+    assert _create_agreement(db, price="abc") == 1
+    err = capsys.readouterr().err
+    assert "Rent must be less than the purchase price" in err
+    assert "price must be a positive whole number" in err
+    for needle in ("715000666", "754222333"):
+        assert needle not in err

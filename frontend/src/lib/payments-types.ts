@@ -38,6 +38,7 @@ export type PaymentEvent = {
   tenant_user_id: string | null;
   entry_no: number | null;
   allocation_entry_no: number | null;
+  split_entry_no: number | null;
 };
 
 export type PaymentEventPage = {
@@ -54,6 +55,7 @@ export type IngestResult = {
   duplicate: boolean;
   mismatch: boolean;
   entry_no: number | null;
+  split_entry_no: number | null;
 };
 
 /** `912345678903` → `9123 4567 8903` (easier to read out and type on a phone). */

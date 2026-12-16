@@ -30,6 +30,7 @@ class SourceType(StrEnum):
     REVERSAL = "reversal"
     MOBILE_MONEY_RECEIPT = "mobile_money_receipt"
     SUSPENSE_ALLOCATION = "suspense_allocation"
+    RTO_SPLIT = "rto_split"
 
 
 DEBIT_NORMAL: frozenset[AccountType] = frozenset({AccountType.ASSET, AccountType.EXPENSE})

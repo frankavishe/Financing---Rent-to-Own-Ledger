@@ -185,3 +185,38 @@ def test_only_tzs_and_positive_amounts(connection: Connection, posted, two_accou
     _savepoint_raises(
         connection, lambda: _posting(connection, posted, a, "X", 5), "ck_postings_side"
     )
+
+
+# ---- caller-owned commit (Phase 004, research R1) ------------------------------------------
+
+
+def test_post_entry_without_commit_rolls_back_with_caller(engine: Engine) -> None:
+    """commit=False leaves the entry (and its audit row) to the caller's transaction."""
+    from sqlalchemy.orm import Session
+
+    from app.domain.ledger import Line, Side
+    from app.services import ledger as ledger_service
+
+    ref = f"NOCOMMIT-{uuid.uuid4()}"
+    with Session(engine) as db:
+        clearing = ledger_service.get_account_by_code(db, "1100")
+        suspense = ledger_service.get_account_by_code(db, "2900")
+        entry, created = ledger_service.post_entry(
+            db,
+            lines=[Line(clearing.id, Side.DEBIT, 10), Line(suspense.id, Side.CREDIT, 10)],
+            description="not committed",
+            source_ref=ref,
+            actor_type="operator",
+            actor_id=None,
+            commit=False,
+        )
+        assert created and entry.entry_no > 0
+        db.rollback()
+    with engine.connect() as conn:
+        found = conn.execute(
+            text("SELECT count(*) FROM journal_entries WHERE source_ref = :r"), {"r": ref}
+        ).scalar_one()
+        audits = conn.execute(
+            text("SELECT count(*) FROM audit_log WHERE details->>'source_ref' = :r"), {"r": ref}
+        ).scalar_one()
+    assert (found, audits) == (0, 0)

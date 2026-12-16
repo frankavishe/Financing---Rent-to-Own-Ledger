@@ -50,7 +50,8 @@ export async function issueControlNumberAction(
 }
 
 function describeIngest(result: IngestResult): string {
-  const entry = result.entry_no ? ` · entry #${result.entry_no}` : "";
+  const split = result.split_entry_no ? ` · rent-to-own split #${result.split_entry_no}` : "";
+  const entry = (result.entry_no ? ` · entry #${result.entry_no}` : "") + split;
   if (result.duplicate) {
     return `Already processed (${result.outcome}${entry})${result.mismatch ? " · content differed from the original" : ""}`;
   }
@@ -100,7 +101,8 @@ export async function allocatePaymentAction(
       { method: "POST", token, body: fields },
     );
     refresh();
-    return { success: `Allocated with entry #${event.allocation_entry_no}` };
+    const split = event.split_entry_no ? ` · rent-to-own split #${event.split_entry_no}` : "";
+    return { success: `Allocated with entry #${event.allocation_entry_no}${split}` };
   } catch (err) {
     return { error: errorMessage(err), fields };
   }

@@ -70,6 +70,9 @@ export function EventsTable({
               <td className={`${td} font-mono text-xs`}>
                 {e.entry_no ? `#${e.entry_no}` : "—"}
                 {e.allocation_entry_no ? ` → #${e.allocation_entry_no}` : ""}
+                {e.split_entry_no ? (
+                  <span className="block text-emerald-800">split #{e.split_entry_no}</span>
+                ) : null}
               </td>
               {action ? <td className={td}>{action(e)}</td> : null}
             </tr>

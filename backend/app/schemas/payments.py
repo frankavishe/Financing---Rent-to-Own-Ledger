@@ -45,6 +45,7 @@ class PaymentEventOut(BaseModel):
     tenant_user_id: uuid.UUID | None
     entry_no: int | None
     allocation_entry_no: int | None
+    split_entry_no: int | None = None
 
 
 class PaymentEventPage(BaseModel):
@@ -61,6 +62,7 @@ class IngestResult(BaseModel):
     duplicate: bool
     mismatch: bool
     entry_no: int | None
+    split_entry_no: int | None = None
 
 
 class AllocateIn(BaseModel):
