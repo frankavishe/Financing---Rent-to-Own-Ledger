@@ -12,6 +12,7 @@ from app.domain.chama import ChamaRuleError
 from app.domain.payments import PaymentStatus
 from app.domain.phone import normalize_tz_phone
 from app.domain.roles import Role
+from app.models.chama import Chama
 from app.models.payments import ControlNumber, PaymentEvent
 from app.models.user import User
 from app.schemas.chama import AllocateChamaIn
@@ -81,6 +82,8 @@ def _events_out(db: Session, events: Sequence[PaymentEvent]) -> list[PaymentEven
 
 def _ingest_out(db: Session, result: payments_service.IngestOutcome) -> IngestResult:
     splits = rto_service.split_entry_nos(db, [result.event.id])
+    control = result.event.control_number
+    chama = db.get(Chama, control.chama_id) if control and control.chama_id else None
     return IngestResult(
         event_id=result.event.id,
         outcome=result.outcome,
@@ -88,6 +91,7 @@ def _ingest_out(db: Session, result: payments_service.IngestOutcome) -> IngestRe
         mismatch=result.mismatch,
         entry_no=result.entry_no,
         split_entry_no=splits.get(result.event.id),
+        chama_name=chama.name if chama else None,
     )
 
 

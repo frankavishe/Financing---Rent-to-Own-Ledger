@@ -63,6 +63,7 @@ class IngestResult(BaseModel):
     mismatch: bool
     entry_no: int | None
     split_entry_no: int | None = None
+    chama_name: str | None = None  # phase 007: set when the number belongs to a Chama
 
 
 class AllocateIn(BaseModel):

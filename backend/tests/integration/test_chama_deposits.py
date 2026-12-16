@@ -206,3 +206,23 @@ def test_pool_balance_equals_sum_of_deposits(client: TestClient, db: Session) ->
     assert chama_service.pool_balance(db, chama) == total
     assert chama_service.contributions(db, chama.id) == {m1.id: 125_000, m2.id: 1_108_000}
     assert trial_balance_ok(db)
+
+
+def test_simulate_names_the_chama(client: TestClient, db: Session) -> None:
+    """The payments desk labels a Chama deposit by its Chama, not as a tenant match."""
+    chama, _ = make_chama(db)
+    _, control = make_chama_member(db, chama, "0713000201")
+    tenant = make_tenant(db, "0712000201")
+    tenant_control, _ = payments_service.issue_control_number(
+        db, tenant=tenant, actor_type="operator", actor_id=None
+    )
+    tenant_number = tenant_control.number
+    headers = admin_headers(client, db)
+    out = []
+    for number, txn in ((control.number, "CH-N1"), (tenant_number, "CH-N2")):
+        body = {"control_number": number, "amount": 100_000, "transaction_id": txn}
+        r = client.post("/payments/simulate", json=body, headers=headers)
+        assert r.status_code == 200, r.text
+        out.append(r.json())
+    assert (out[0]["outcome"], out[0]["chama_name"]) == ("matched", "Kibaha Land Group")
+    assert (out[1]["outcome"], out[1]["chama_name"]) == ("matched", None)

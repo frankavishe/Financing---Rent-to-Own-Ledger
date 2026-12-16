@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 
 import { apiFetch, errorMessage } from "@/lib/api";
 import { parseTzsInput } from "@/lib/money";
+import { describeIngest } from "@/lib/payment-messages";
 import {
   type ControlNumber,
   groupControlNumber,
@@ -47,16 +48,6 @@ export async function issueControlNumberAction(
   } catch (err) {
     return { error: errorMessage(err), fields: { phone } };
   }
-}
-
-function describeIngest(result: IngestResult): string {
-  const split = result.split_entry_no ? ` · rent-to-own split #${result.split_entry_no}` : "";
-  const entry = (result.entry_no ? ` · entry #${result.entry_no}` : "") + split;
-  if (result.duplicate) {
-    return `Already processed (${result.outcome}${entry})${result.mismatch ? " · content differed from the original" : ""}`;
-  }
-  const label = { matched: "Matched to tenant", suspense: "Sent to suspense", rejected: "Rejected" };
-  return `${label[result.outcome]}${entry}`;
 }
 
 export async function simulatePaymentAction(

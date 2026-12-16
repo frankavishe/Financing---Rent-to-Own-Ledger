@@ -171,8 +171,11 @@ Both decision endpoints respond as follows:
   - **200**: the payment event, now allocated.
   - **404**: the Chama does not exist, or the user is not a live member of it.
   - **409**: the event is not in suspense, or is already allocated (the 003 messages).
-- Webhook and simulator: unchanged request and response. A Chama control number is reported as
-  `matched`, as for a tenant number.
+- Webhook and simulator: unchanged request. A Chama control number is reported as `matched`, as
+  for a tenant number. The 003 `IngestResult` gains an optional `chama_name` (the Chama's name for
+  a Chama number, otherwise `null`), so the payments desk can label the deposit.
+- Error bodies: a wrong one-time code returns `{ "detail", "attempts_left" }`; the web app shows
+  the attempts left next to the message.
 
 ## Dev only
 

@@ -56,6 +56,8 @@ export type IngestResult = {
   mismatch: boolean;
   entry_no: number | null;
   split_entry_no: number | null;
+  /** Phase 007: the Chama whose control number was paid, if any. */
+  chama_name?: string | null;
 };
 
 /** `912345678903` → `9123 4567 8903` (easier to read out and type on a phone). */

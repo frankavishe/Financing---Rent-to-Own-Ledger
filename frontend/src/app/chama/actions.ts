@@ -4,6 +4,7 @@ import { refresh } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { apiFetch, errorMessage } from "@/lib/api";
+import { decisionErrorMessage } from "@/lib/chama-messages";
 import type {
   ChamaDetail,
   ChamaFormState,
@@ -207,7 +208,7 @@ async function decide(
     refresh();
     return { success: outcome(r) };
   } catch (err) {
-    return { error: errorMessage(err) };
+    return { error: decisionErrorMessage(err) };
   }
 }
 

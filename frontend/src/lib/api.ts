@@ -21,6 +21,8 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     public detail: unknown,
+    /** The whole JSON error body (some errors carry extra fields, e.g. attempts_left). */
+    public body: unknown = null,
   ) {
     super(typeof detail === "string" ? detail : `API error ${status}`);
   }
@@ -44,7 +46,7 @@ export async function apiFetch<T>(
   const data = res.headers.get("content-type")?.includes("application/json")
     ? await res.json()
     : null;
-  if (!res.ok) throw new ApiError(res.status, data?.detail ?? null);
+  if (!res.ok) throw new ApiError(res.status, data?.detail ?? null, data);
   return data as T;
 }
 
