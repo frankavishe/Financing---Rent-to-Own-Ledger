@@ -1,11 +1,12 @@
-"""Pure rent-to-own rules: terms, due dates, the rent-first split and ownership percentage.
+"""Pure rent-to-own rules: terms, due dates, lateness, late fees, the split and ownership %.
 
 No database access here. Amounts are whole shillings (int); percentages are Decimal.
 """
 
 import calendar
+import re
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import ROUND_DOWN, Decimal, localcontext
 
 from app.domain.ledger import MAX_AMOUNT
@@ -61,17 +62,19 @@ class SplitParts:
     rent: int
     equity: int
     unapplied: int
+    fee: int = 0
 
 
-def split(amount: int, rent_owed: int, equity_room: int) -> SplitParts:
-    """Rent first, then equity up to the room left before the price; the rest is unapplied."""
+def split(amount: int, rent_owed: int, equity_room: int, fee_owed: int = 0) -> SplitParts:
+    """Fees first, then rent, then equity up to the room left; the rest is unapplied."""
     if amount <= 0:
         raise ValueError("amount must be positive")
-    if rent_owed < 0 or equity_room < 0:
-        raise ValueError("rent owed and equity room cannot be negative")
-    rent = min(amount, rent_owed)
-    equity = min(amount - rent, equity_room)
-    return SplitParts(rent=rent, equity=equity, unapplied=amount - rent - equity)
+    if rent_owed < 0 or equity_room < 0 or fee_owed < 0:
+        raise ValueError("fees owed, rent owed and equity room cannot be negative")
+    fee = min(amount, fee_owed)
+    rent = min(amount - fee, rent_owed)
+    equity = min(amount - fee - rent, equity_room)
+    return SplitParts(rent=rent, equity=equity, unapplied=amount - fee - rent - equity, fee=fee)
 
 
 def ownership_pct(equity: int, price: int) -> Decimal:
@@ -84,3 +87,153 @@ def ownership_pct(equity: int, price: int) -> Decimal:
         ctx.prec = 40
         pct = (Decimal(equity) * 100 / Decimal(price)).quantize(_CENT, rounding=ROUND_DOWN)
     return min(pct, _HUNDRED)
+
+
+# ---- missed-payment rules (phase 005) ------------------------------------------------------
+
+DEFAULT_GRACE_DAYS = 7
+DEFAULT_FEE_BPS = 500
+DEFAULT_AFTER_MONTHS = 3
+GRACE_MAX = 28
+FEE_BPS_MAX = 2500
+DEFAULT_AFTER_MIN, DEFAULT_AFTER_MAX = 1, 12
+REASON_MIN, REASON_MAX = 3, 500
+
+STATUSES = ("current", "late", "in_default", "converted", "forfeited")
+OUTCOMES = ("converted", "forfeited")
+
+_PCT = re.compile(r"^(\d{1,2})(?:\.(\d{1,2}))?$")
+
+
+def parse_fee_pct(raw: str) -> int:
+    """'5', '5.0' or '5.00' -> 500 basis points. At most 2 decimals, 0.00-25.00."""
+    match = _PCT.match(raw.strip()) if isinstance(raw, str) else None
+    if match is None:
+        raise InvalidTerms("Late fee must be a percentage with at most 2 decimals, e.g. 5.00")
+    bps = int(match.group(1)) * 100 + int((match.group(2) or "0").ljust(2, "0"))
+    if bps > FEE_BPS_MAX:
+        raise InvalidTerms("Late fee must be between 0.00% and 25.00%")
+    return bps
+
+
+def format_fee_pct(bps: int) -> str:
+    return f"{bps // 100}.{bps % 100:02d}"
+
+
+def validate_late_terms(grace_days: int, fee_bps: int, default_after_months: int) -> None:
+    for value in (grace_days, fee_bps, default_after_months):
+        if type(value) is not int:
+            raise InvalidTerms("Late terms must be whole numbers")
+    if not 0 <= grace_days <= GRACE_MAX:
+        raise InvalidTerms(f"Grace period must be between 0 and {GRACE_MAX} days")
+    if not 0 <= fee_bps <= FEE_BPS_MAX:
+        raise InvalidTerms("Late fee must be between 0.00% and 25.00%")
+    if not DEFAULT_AFTER_MIN <= default_after_months <= DEFAULT_AFTER_MAX:
+        raise InvalidTerms(
+            f"Default threshold must be between {DEFAULT_AFTER_MIN} and {DEFAULT_AFTER_MAX}"
+            " late months"
+        )
+
+
+def month_due_date(start: date, k: int) -> date:
+    """Due date of month k (1-based) of an agreement that started on `start`."""
+    if k < 1:
+        raise ValueError("month index starts at 1")
+    months = start.month - 1 + (k - 1)
+    return due_date(start, start.year + months // 12, months % 12 + 1)
+
+
+def grace_deadline(due: date, grace_days: int) -> date:
+    """The last day (Dar calendar) on which month rent can be paid without being late."""
+    return due + timedelta(days=grace_days)
+
+
+def deadline_cutoff(deadline: date) -> datetime:
+    """The UTC instant at which the grace deadline has passed: midnight Dar after it."""
+    return datetime.combine(deadline + timedelta(days=1), time(0), tzinfo=DAR).astimezone(UTC)
+
+
+def month_unpaid(k: int, rent: int, rent_applied: int) -> int:
+    """Rent still unpaid for month k when months are covered oldest first."""
+    return max(0, min(rent, k * rent - rent_applied))
+
+
+def late_month_indices(
+    start: date, rent: int, grace_days: int, rent_applied: int, today: date
+) -> list[int]:
+    """Months whose grace deadline has passed by `today` and which are not fully covered."""
+    first_uncovered = rent_applied // rent + 1
+    late = []
+    for k in range(first_uncovered, months_due(start, today) + 1):
+        if today > grace_deadline(month_due_date(start, k), grace_days):
+            late.append(k)
+    return late
+
+
+def days_late(start: date, grace_days: int, late: list[int], today: date) -> int:
+    if not late:
+        return 0
+    return (today - grace_deadline(month_due_date(start, min(late)), grace_days)).days
+
+
+def status(late_months: int, default_after_months: int, outcome: str | None = None) -> str:
+    if outcome is not None:
+        return outcome
+    if late_months >= default_after_months:
+        return "in_default"
+    return "late" if late_months else "current"
+
+
+def next_due(
+    start: date, rent: int, grace_days: int, rent_applied: int, today: date
+) -> tuple[date, date]:
+    """(due date, grace deadline) of the oldest uncovered month that can still be paid on time.
+
+    Months whose grace deadline passed before `today` are late (their fee is due), so they are
+    skipped: the deadline returned is never in the past.
+    """
+    k = rent_applied // rent + 1
+    while today > grace_deadline(month_due_date(start, k), grace_days):
+        k += 1
+    due = month_due_date(start, k)
+    return due, grace_deadline(due, grace_days)
+
+
+def overdue_rent(late: list[int], rent: int, rent_applied: int) -> int:
+    """Rent still unpaid for the late months (those past their grace deadline)."""
+    return sum(month_unpaid(k, rent, rent_applied) for k in late)
+
+
+def late_fee(unpaid: int, bps: int) -> int:
+    """bps of the unpaid rent, rounded down to whole shillings."""
+    if unpaid < 0 or bps < 0:
+        raise ValueError("unpaid and bps cannot be negative")
+    return unpaid * bps // 10_000
+
+
+def fee_candidates(
+    start: date,
+    grace_days: int,
+    fees_from: date,
+    today: date,
+    charged: set[int],
+    covered_months: int = 0,
+) -> list[int]:
+    """Months that may owe a fee: deadline passed, on/after fees_from and not yet charged.
+
+    `covered_months` lets callers skip months that were already fully covered (they could
+    still have been late at their cutoff, so pass 0 unless that is known to be impossible).
+    """
+    out = []
+    for k in range(covered_months + 1, months_due(start, today) + 1):
+        deadline = grace_deadline(month_due_date(start, k), grace_days)
+        if today > deadline and deadline >= fees_from and k not in charged:
+            out.append(k)
+    return out
+
+
+def validate_reason(reason: str) -> str:
+    reason = reason.strip()
+    if not REASON_MIN <= len(reason) <= REASON_MAX:
+        raise InvalidTerms(f"Reason must be {REASON_MIN}-{REASON_MAX} characters")
+    return reason

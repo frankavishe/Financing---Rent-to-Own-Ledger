@@ -54,9 +54,9 @@ def _agreement(conn: Connection, p: dict, **over) -> uuid.UUID:
     return conn.execute(
         text(
             "INSERT INTO rto_agreements (tenant_user_id, landlord_user_id, property_label, "
-            "purchase_price, monthly_rent, start_date, is_active, escrow_account_id, "
+            "purchase_price, monthly_rent, start_date, fees_from, is_active, escrow_account_id, "
             "rent_payable_account_id, created_by_type) VALUES (:t, :l, :label, :price, :rent, "
-            "'2027-01-05', :active, :escrow, :rp, 'operator') RETURNING id"
+            "'2027-01-05', '2027-01-05', :active, :escrow, :rp, 'operator') RETURNING id"
         ),
         values,
     ).scalar_one()

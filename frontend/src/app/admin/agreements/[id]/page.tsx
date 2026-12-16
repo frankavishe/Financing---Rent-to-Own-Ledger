@@ -3,13 +3,15 @@ import { Suspense } from "react";
 
 import { Card, PageShell } from "@/components/ledger/tables";
 import { ApplyCreditButton } from "@/components/rto/ApplyCreditButton";
+import { EndAgreementForm } from "@/components/rto/EndAgreementForm";
+import { LateFeesTable } from "@/components/rto/LateFeesTable";
 import { OwnershipCard } from "@/components/rto/OwnershipCard";
 import { SplitHistory } from "@/components/rto/SplitHistory";
 import { getCurrentUser } from "@/lib/auth";
 import { formatTzs } from "@/lib/money";
 import { getAgreement } from "@/lib/rto";
 
-import { applyCreditAction } from "../actions";
+import { applyCreditAction, endAgreementAction } from "../actions";
 
 export const metadata = { title: "Agreement · RTO Ledger" };
 
@@ -54,12 +56,20 @@ async function Detail({ params }: { params: Promise<{ id: string }> }) {
       {agreement.is_active ? (
         <Card title="Unapplied credit">
           <p className="mb-3 text-sm text-stone-600">
-            The tenant has {formatTzs(agreement.unapplied_credit)} not yet applied. Applying it
-            pays rent owed first, then equity.
+            The tenant has {formatTzs(agreement.unapplied_credit)} not yet applied. Applying it pays
+            late fees first, then rent owed, then equity.
           </p>
           <ApplyCreditButton action={applyCreditAction} agreementId={agreement.id} />
         </Card>
       ) : null}
+      {agreement.status === "in_default" ? (
+        <Card title="End agreement (in default)">
+          <EndAgreementForm action={endAgreementAction} agreement={agreement} />
+        </Card>
+      ) : null}
+      <Card title="Late fees">
+        <LateFeesTable fees={agreement.late_fees} />
+      </Card>
       <Card title="Split history">
         <SplitHistory splits={agreement.splits} />
       </Card>

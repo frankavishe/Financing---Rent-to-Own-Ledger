@@ -14,6 +14,8 @@ PropertyLabel = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=3, max_length=120)
 ]
 TermAmount = Annotated[StrictInt, Field(gt=0, le=MAX_AMOUNT)]
+Status = Literal["current", "late", "in_default", "converted", "forfeited"]
+Outcome = Literal["converted", "forfeited"]
 
 
 class CreateAgreementIn(BaseModel):
@@ -23,6 +25,11 @@ class CreateAgreementIn(BaseModel):
     purchase_price: TermAmount
     monthly_rent: TermAmount
     start_date: date
+    # Late terms (phase 005). Omitted -> 7 days, "5.00", 3. Bounds are checked by the domain
+    # rules so the 422 carries a readable reason.
+    grace_days: StrictInt | None = None
+    late_fee_pct: str | None = Field(default=None, max_length=8)
+    default_after_months: StrictInt | None = None
 
 
 class PartyOut(BaseModel):
@@ -30,6 +37,20 @@ class PartyOut(BaseModel):
 
     user_id: uuid.UUID
     name: str
+
+
+class EndingOut(BaseModel):
+    outcome: Outcome
+    reason: str | None  # null for landlords: it is admin text
+    ended_at: datetime
+    ended_by: PartyOut | None
+    escrow_balance: Money
+    rent_owed: Money
+    fees_owed: Money
+    to_landlord: Money
+    to_tenant: Money
+    shortfall: Money
+    entry_no: int | None
 
 
 class AgreementSummary(BaseModel):
@@ -51,24 +72,62 @@ class AgreementSummary(BaseModel):
     months_due: int
     rent_owed_now: Money
     unapplied_credit: Money
+    grace_days: int
+    late_fee_pct: str
+    default_after_months: int
+    status: Status
+    late_months: int
+    days_late: int
+    fees_owed: Money
+    next_due_date: date | None
+    next_grace_deadline: date | None
+    paid_to_landlord: Money  # rent + fees from splits, plus the settlement's landlord part
+    overdue_amount: Money  # unpaid rent of late months plus fees owed; 0 when not late
+    ending: EndingOut | None
 
 
 class SplitOut(BaseModel):
     id: uuid.UUID
     kind: Literal["payment", "apply"]
-    created_at: datetime
+    created_at: datetime  # when the split was posted
+    effective_at: datetime  # when the payment was received (may be back-dated)
     entry_no: int
     payment_event_id: uuid.UUID | None
     provider_txn_id: str | None
     source_amount: Money
+    fee: Money
     rent: Money
     equity: Money
     unapplied: Money
     reversed: bool
 
 
+class LateFeeOut(BaseModel):
+    id: uuid.UUID
+    month_index: int
+    due_date: date
+    grace_deadline: date
+    unpaid_at_deadline: Money
+    late_fee_pct: str
+    amount: Money
+    trigger: Literal["payment", "apply", "check", "operator", "ending"]
+    created_at: datetime
+
+
 class AgreementDetail(AgreementSummary):
     splits: list[SplitOut]
+    late_fees: list[LateFeeOut]
+
+
+class EndAgreementIn(BaseModel):
+    outcome: Outcome
+    reason: str = Field(max_length=2000)  # trimmed and checked (3-500) by the domain rules
+
+
+class LateCheckOut(BaseModel):
+    agreements_checked: int
+    fees_charged: int
+    fee_total: Money
 
 
 class AgreementPage(BaseModel):

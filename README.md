@@ -49,7 +49,8 @@ Validation guides: Phase 001
 [`specs/001-foundation-auth/quickstart.md`](specs/001-foundation-auth/quickstart.md), Phase 002
 [`specs/002-double-entry-ledger/quickstart.md`](specs/002-double-entry-ledger/quickstart.md), Phase 003
 [`specs/003-payments-intake/quickstart.md`](specs/003-payments-intake/quickstart.md), Phase 004
-[`specs/004-rto-split-vesting/quickstart.md`](specs/004-rto-split-vesting/quickstart.md).
+[`specs/004-rto-split-vesting/quickstart.md`](specs/004-rto-split-vesting/quickstart.md), Phase 005
+[`specs/005-missed-payment-rules/quickstart.md`](specs/005-missed-payment-rules/quickstart.md).
 
 ## Ledger (Phase 002)
 
@@ -135,6 +136,50 @@ payments for one agreement are serialized. Ownership % is escrow ÷ price, round
 uv run python -m app.cli create-agreement --tenant-phone 0712345123 --landlord-phone 0754222333 --property "Kibaha unit 3" --price 30000000 --rent 150000 --start 2027-01-01
 ```
 
+## Missed-payment rules (Phase 005)
+
+Each agreement carries three more terms, fixed at creation: a **grace period** (default 7 days,
+0–28), a **late fee** (default 5.00%, 0.00–25.00%) and a **default threshold** (default 3 late
+months, 1–12). Agreements created before this phase got the defaults and are never charged for
+months before the upgrade.
+
+- A month is **late** when its rent is still not fully covered at the end of its grace deadline
+  (due date + grace days, Dar es Salaam calendar). Months are covered oldest first.
+- **Status** is computed, never stored: `current` → `late` (1+ late months) → `in_default`
+  (late months ≥ the threshold), and `converted` / `forfeited` once ended.
+- **Late fee:** once per late month, the rate × the rent still unpaid at the grace deadline,
+  rounded down. A fee is an obligation row (`rto_late_fees`, append-only), not a ledger posting.
+  It is owed to the landlord.
+- **Split order:** late fees owed → rent owed → equity → unapplied credit, still one entry per
+  payment. Fee and rent both credit the landlord's rent payable; each split records its fee.
+- **Ending:** only an agreement in default can be ended, by an admin, as *convert to a standard
+  lease* or *forfeit*, with a reason. One settlement entry (`source_type rto_settlement`,
+  reference `end:<agreement>`) debits the escrow, pays arrears + fees to the landlord, and returns
+  the rest to the tenant's receipts as unapplied credit. Any shortfall is recorded, not
+  collected. Later payments are no longer split, and the tenant can get a new agreement.
+
+Fees are charged lazily before every split, by **Check lateness now** at `/admin/agreements`
+(`POST /rto/late-check`), and by a daily operator command. The amount never depends on when the
+check runs. Run it daily from Task Scheduler:
+
+```powershell
+cd backend; uv run python -m app.cli assess-late
+# prints: checked <n> agreements, charged <m> fees, total TZS <x>  (safe to run repeatedly)
+```
+
+To schedule it, create a daily Task Scheduler task that runs `uv run python -m app.cli
+assess-late` with `backend\` as its working directory.
+
+- **Web:** status badges and late fees on `/home`, `/landlord` and `/admin/agreements` (filter
+  by status). The agreement page has the fee history and, for agreements in default, the
+  end-agreement form.
+- **API:** `GET /rto/agreements?status=…`, `POST /rto/late-check`,
+  `POST /rto/agreements/{id}/end`, `GET /rto/agreements/me/last` (see
+  [`contracts/api.md`](specs/005-missed-payment-rules/contracts/api.md)).
+- **CLI:** `create-agreement … --grace-days 7 --late-fee-pct 5.00 --default-after 3`, and, for
+  demos only, `simulate-payment … --received-at 2026-03-01T10:00:00+03:00` to back-date a
+  payment.
+
 ## Checks
 
 | Where | Command |
@@ -161,8 +206,8 @@ The project owner reviews, commits and pushes every phase.
 | 002 | Core double-entry ledger | ✅ |
 | 003 | Payments intake (mocked mobile money, control numbers) | ✅ |
 | 004 | Rent-to-own contracts: payment split + equity vesting | ✅ |
-| 005 | RTO missed-payment rules | next |
-| 006 | Co-buying cap table | |
+| 005 | RTO missed-payment rules: grace, late fees, default, convert/forfeit | ✅ |
+| 006 | Co-buying cap table | next |
 | 007 | Chama land pooling + multi-sig approvals | |
 | 008 | Subdivision calculator + legal vault | |
 | 009 | Alternative credit scoring | |

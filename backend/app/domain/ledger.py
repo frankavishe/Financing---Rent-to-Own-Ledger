@@ -31,6 +31,7 @@ class SourceType(StrEnum):
     MOBILE_MONEY_RECEIPT = "mobile_money_receipt"
     SUSPENSE_ALLOCATION = "suspense_allocation"
     RTO_SPLIT = "rto_split"
+    RTO_SETTLEMENT = "rto_settlement"
 
 
 DEBIT_NORMAL: frozenset[AccountType] = frozenset({AccountType.ASSET, AccountType.EXPENSE})

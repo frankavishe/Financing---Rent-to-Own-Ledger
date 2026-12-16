@@ -6,6 +6,10 @@ allocation or apply-credit), so a credited payment is never left durable but uns
 (research R1). Splits for one agreement are serialized by a row lock on the agreement (R2).
 
 Rent and equity amounts are not stored; they are read back from ledger postings (R3).
+
+Phase 005 adds missed-payment rules: late fees are append-only obligation rows (not ledger
+postings) charged once per late month, paid first by later splits; status is computed, never
+stored; an agreement in default can be ended with one settlement entry (005 research R2-R6).
 Phone numbers never reach audit details, logs or ledger descriptions (constitution VII).
 """
 
@@ -14,7 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -22,7 +26,7 @@ from app.domain import rto as rules
 from app.domain.ledger import AccountType, Line, Side, SourceType
 from app.domain.roles import Role
 from app.models.ledger import JournalEntry, LedgerAccount, Posting
-from app.models.rto import RtoAgreement, RtoSplit
+from app.models.rto import RtoAgreement, RtoAgreementEnding, RtoLateFee, RtoSplit
 from app.models.user import User
 from app.services import ledger as ledger_service
 from app.services.audit import ActorType, record_audit
@@ -63,6 +67,14 @@ class NoUnappliedCreditError(Exception):
 
 
 class NothingToApplyError(Exception):
+    pass
+
+
+class NotInDefaultError(Exception):
+    pass
+
+
+class AgreementEndedError(Exception):
     pass
 
 
@@ -162,6 +174,9 @@ def create_agreement(
     start_date: date,
     actor_type: ActorType,
     actor_id: uuid.UUID | None,
+    grace_days: int = rules.DEFAULT_GRACE_DAYS,
+    late_fee_bps: int = rules.DEFAULT_FEE_BPS,
+    default_after_months: int = rules.DEFAULT_AFTER_MONTHS,
 ) -> RtoAgreement:
     """Create an agreement with immutable terms plus its escrow and rent payable accounts.
 
@@ -170,6 +185,7 @@ def create_agreement(
     """
     property_label = property_label.strip()
     rules.validate_terms(purchase_price, monthly_rent, property_label)
+    rules.validate_late_terms(grace_days, late_fee_bps, default_after_months)
     if tenant.id == landlord.id:
         raise SamePartyError
     if Role.TENANT.value not in tenant.roles:
@@ -204,6 +220,10 @@ def create_agreement(
         purchase_price=purchase_price,
         monthly_rent=monthly_rent,
         start_date=start_date,
+        grace_days=grace_days,
+        late_fee_bps=late_fee_bps,
+        default_after_months=default_after_months,
+        fees_from=start_date,
         escrow_account_id=escrow.id,
         rent_payable_account_id=rent_payable.id,
         created_by_type=actor_type,
@@ -230,6 +250,9 @@ def create_agreement(
             "purchase_price": purchase_price,
             "monthly_rent": monthly_rent,
             "start_date": start_date.isoformat(),
+            "grace_days": grace_days,
+            "late_fee_pct": rules.format_fee_pct(late_fee_bps),
+            "default_after_months": default_after_months,
             "escrow_account_code": escrow.code,
             "rent_payable_account_code": rent_payable.code,
         },
@@ -242,23 +265,70 @@ def create_agreement(
 # ---- derived figures -----------------------------------------------------------------------
 
 
-def _split_entry_ids(agreement_id: uuid.UUID):
-    return select(RtoSplit.journal_entry_id).where(RtoSplit.agreement_id == agreement_id)
+@dataclass(frozen=True, slots=True)
+class _SplitRent:
+    """One split's rent and fee portions on the rent payable account, and its timing."""
+
+    effective_at: datetime
+    rent: int
+    fee: int
+    reversed_at: datetime | None
 
 
-def rent_applied(db: Session, agreement: RtoAgreement) -> int:
-    """Net rent (C − D) on rent payable across this agreement's splits and their reversals."""
-    split_ids = _split_entry_ids(agreement.id)
-    signed = case((Posting.side == Side.CREDIT.value, Posting.amount), else_=-Posting.amount)
-    total = db.scalar(
-        select(func.coalesce(func.sum(signed), 0))
-        .join(JournalEntry, JournalEntry.id == Posting.entry_id)
-        .where(
-            Posting.account_id == agreement.rent_payable_account_id,
-            or_(JournalEntry.id.in_(split_ids), JournalEntry.reverses_entry_id.in_(split_ids)),
+def _rent_timeline(db: Session, agreement: RtoAgreement) -> list[_SplitRent]:
+    rows = db.execute(
+        select(
+            RtoSplit.journal_entry_id,
+            RtoSplit.effective_at,
+            RtoSplit.fee,
+            func.coalesce(func.sum(Posting.amount), 0),
         )
+        .outerjoin(
+            Posting,
+            (Posting.entry_id == RtoSplit.journal_entry_id)
+            & (Posting.account_id == agreement.rent_payable_account_id)
+            & (Posting.side == Side.CREDIT.value),
+        )
+        .where(RtoSplit.agreement_id == agreement.id)
+        .group_by(RtoSplit.journal_entry_id, RtoSplit.effective_at, RtoSplit.fee)
+    ).all()
+    if not rows:
+        return []
+    reversals = dict(
+        db.execute(
+            select(JournalEntry.reverses_entry_id, JournalEntry.posted_at).where(
+                JournalEntry.reverses_entry_id.in_([r[0] for r in rows])
+            )
+        ).all()
     )
-    return int(total or 0)
+    return [
+        _SplitRent(
+            effective_at=effective_at,
+            rent=int(credited) - fee,
+            fee=fee,
+            reversed_at=reversals.get(entry_id),
+        )
+        for entry_id, effective_at, fee, credited in rows
+    ]
+
+
+def _counts(s: _SplitRent, as_of: datetime | None) -> bool:
+    """Whether split `s` counts at `as_of` (None = everything recorded so far)."""
+    if as_of is None:
+        return s.reversed_at is None
+    return s.effective_at <= as_of and (s.reversed_at is None or s.reversed_at > as_of)
+
+
+def _applied(timeline: list[_SplitRent], as_of: datetime | None = None) -> int:
+    return sum(s.rent for s in timeline if _counts(s, as_of))
+
+
+def rent_applied(db: Session, agreement: RtoAgreement, as_of: datetime | None = None) -> int:
+    """Rent (excluding fees) applied by this agreement's non-reversed splits.
+
+    With `as_of`, only splits effective at or before it, less reversals made by then (R3).
+    """
+    return _applied(_rent_timeline(db, agreement), as_of)
 
 
 def _balance(db: Session, account: LedgerAccount | None) -> int:
@@ -271,6 +341,178 @@ def equity_of(db: Session, agreement: RtoAgreement) -> int:
     return _balance(db, ledger_service.get_account(db, agreement.escrow_account_id))
 
 
+# ---- late fees -----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class DueFee:
+    month_index: int
+    due_date: date
+    grace_deadline: date
+    unpaid_at_deadline: int
+    amount: int
+
+
+def late_fee_history(db: Session, agreement: RtoAgreement) -> list[RtoLateFee]:
+    return list(
+        db.scalars(
+            select(RtoLateFee)
+            .where(RtoLateFee.agreement_id == agreement.id)
+            .order_by(RtoLateFee.month_index)
+        )
+    )
+
+
+def _fees_paid(timeline: list[_SplitRent]) -> int:
+    return sum(s.fee for s in timeline if s.reversed_at is None)
+
+
+def _due_fees(
+    agreement: RtoAgreement,
+    now: datetime,
+    timeline: list[_SplitRent],
+    fee_rows: list[RtoLateFee],
+) -> list[DueFee]:
+    """Fees that are due by `now` but not yet charged. Pure computation (research R5)."""
+    if not agreement.is_active or agreement.late_fee_bps == 0:
+        return []
+    charged = {f.month_index for f in fee_rows}
+    out = []
+    for k in rules.fee_candidates(
+        agreement.start_date,
+        agreement.grace_days,
+        agreement.fees_from,
+        rules.dar_date(now),
+        charged,
+    ):
+        due = rules.month_due_date(agreement.start_date, k)
+        deadline = rules.grace_deadline(due, agreement.grace_days)
+        unpaid = rules.month_unpaid(
+            k, agreement.monthly_rent, _applied(timeline, rules.deadline_cutoff(deadline))
+        )
+        amount = rules.late_fee(unpaid, agreement.late_fee_bps)
+        if amount > 0:
+            out.append(DueFee(k, due, deadline, unpaid, amount))
+    return out
+
+
+def due_fees(db: Session, agreement: RtoAgreement, now: datetime) -> list[DueFee]:
+    return _due_fees(agreement, now, _rent_timeline(db, agreement), late_fee_history(db, agreement))
+
+
+def assess_agreement(
+    db: Session,
+    agreement: RtoAgreement,
+    now: datetime,
+    *,
+    trigger: str,
+    actor_type: ActorType,
+    actor_id: uuid.UUID | None,
+) -> list[RtoLateFee]:
+    """Charge every fee due by `now`. Never commits; the caller holds the agreement row lock."""
+    charged = []
+    for due in due_fees(db, agreement, now):
+        fee = RtoLateFee(
+            agreement_id=agreement.id,
+            month_index=due.month_index,
+            due_date=due.due_date,
+            grace_deadline=due.grace_deadline,
+            unpaid_at_deadline=due.unpaid_at_deadline,
+            bps=agreement.late_fee_bps,
+            amount=due.amount,
+            trigger=trigger,
+            actor_type=actor_type,
+            actor_id=actor_id,
+        )
+        try:
+            with db.begin_nested():
+                db.add(fee)
+                db.flush()
+        except IntegrityError:  # already charged by a concurrent check
+            continue
+        record_audit(
+            db,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            action="rto.late_fee_charged",
+            entity_type="rto_agreement",
+            entity_id=str(agreement.id),
+            details={
+                "late_fee_id": str(fee.id),
+                "month_index": due.month_index,
+                "due_date": due.due_date.isoformat(),
+                "grace_deadline": due.grace_deadline.isoformat(),
+                "unpaid_at_deadline": due.unpaid_at_deadline,
+                "late_fee_pct": rules.format_fee_pct(agreement.late_fee_bps),
+                "amount": due.amount,
+                "trigger": trigger,
+            },
+        )
+        charged.append(fee)
+    if charged:
+        db.flush()
+    return charged
+
+
+@dataclass(frozen=True, slots=True)
+class LateCheckResult:
+    agreements_checked: int
+    fees_charged: int
+    fee_total: int
+
+
+def assess_all(
+    db: Session,
+    *,
+    trigger: str,
+    actor_type: ActorType,
+    actor_id: uuid.UUID | None,
+    now: datetime | None = None,
+) -> LateCheckResult:
+    """Charge due fees on every active agreement, one locked transaction per agreement."""
+    now = now or datetime.now(UTC)
+    ids = list(
+        db.scalars(
+            select(RtoAgreement.id)
+            .where(RtoAgreement.is_active.is_(True))
+            .order_by(RtoAgreement.created_at)
+        )
+    )
+    db.commit()
+    checked = count = total = 0
+    for agreement_id in ids:
+        agreement = _agreement_for_update(db, agreement_id)
+        if agreement is None or not agreement.is_active:
+            db.commit()
+            continue
+        fees = assess_agreement(
+            db, agreement, now, trigger=trigger, actor_type=actor_type, actor_id=actor_id
+        )
+        db.commit()
+        checked += 1
+        count += len(fees)
+        total += sum(f.amount for f in fees)
+    record_audit(
+        db,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        action="rto.late_check_run",
+        entity_type="rto_late_check",
+        entity_id=rules.dar_date(now).isoformat(),
+        details={
+            "agreements_checked": checked,
+            "fees_charged": count,
+            "fee_total": total,
+            "trigger": trigger,
+        },
+    )
+    db.commit()
+    return LateCheckResult(checked, count, total)
+
+
+# ---- figures -------------------------------------------------------------------------------
+
+
 @dataclass(frozen=True, slots=True)
 class AgreementFigures:
     equity: int
@@ -280,23 +522,77 @@ class AgreementFigures:
     months_due: int
     rent_owed_now: int
     unapplied_credit: int
+    fees_owed: int = 0
+    status: str = "current"
+    late_months: int = 0
+    days_late: int = 0
+    next_due_date: date | None = None
+    next_grace_deadline: date | None = None
+    paid_to_landlord: int = 0
+    overdue_amount: int = 0
+
+
+def _paid_to_landlord(
+    db: Session, timeline: list[_SplitRent], ending: RtoAgreementEnding | None
+) -> int:
+    """Rent and fees credited to the landlord: by non-reversed splits, plus the settlement.
+
+    Distinct from rent applied, which leaves the settlement out on purpose (research R6).
+    """
+    paid = sum(s.rent + s.fee for s in timeline if s.reversed_at is None)
+    if ending is not None and ending.journal_entry_id is not None:
+        if ending.journal_entry_id not in ledger_service.reversed_by_map(
+            db, [ending.journal_entry_id]
+        ):
+            paid += ending.to_landlord
+    return paid
 
 
 def agreement_figures(
     db: Session, agreement: RtoAgreement, now: datetime | None = None
 ) -> AgreementFigures:
     now = now or datetime.now(UTC)
+    ending = agreement.ending
+    if ending is not None:
+        now = min(now, ending.created_at)  # an ended agreement's figures are frozen
+    today = rules.dar_date(now)
+    timeline = _rent_timeline(db, agreement)
+    fee_rows = late_fee_history(db, agreement)
     equity = equity_of(db, agreement)
-    applied = rent_applied(db, agreement)
-    months = rules.months_due(agreement.start_date, rules.dar_date(now))
-    return AgreementFigures(
+    applied = _applied(timeline)
+    months = rules.months_due(agreement.start_date, today)
+    common = dict(
+        paid_to_landlord=_paid_to_landlord(db, timeline, ending),
         equity=equity,
         remaining=max(0, agreement.purchase_price - equity),
         ownership_pct=rules.ownership_pct(equity, agreement.purchase_price),
         rent_applied=applied,
         months_due=months,
-        rent_owed_now=rules.rent_owed(months, agreement.monthly_rent, applied),
         unapplied_credit=_balance(db, _receipts_account(db, agreement.tenant_user_id)),
+    )
+    if ending is not None:
+        return AgreementFigures(rent_owed_now=0, status=ending.outcome, **common)
+
+    pending = sum(d.amount for d in _due_fees(agreement, now, timeline, fee_rows))
+    fees_owed = max(0, sum(f.amount for f in fee_rows) - _fees_paid(timeline) + pending)
+    rent = agreement.monthly_rent
+    late = rules.late_month_indices(
+        agreement.start_date, rent, agreement.grace_days, applied, today
+    )
+    next_due, next_deadline = rules.next_due(
+        agreement.start_date, rent, agreement.grace_days, applied, today
+    )
+    overdue = rules.overdue_rent(late, rent, applied) + fees_owed if late else 0
+    return AgreementFigures(
+        rent_owed_now=rules.rent_owed(months, rent, applied),
+        fees_owed=fees_owed,
+        overdue_amount=overdue,
+        status=rules.status(len(late), agreement.default_after_months),
+        late_months=len(late),
+        days_late=rules.days_late(agreement.start_date, agreement.grace_days, late, today),
+        next_due_date=next_due,
+        next_grace_deadline=next_deadline,
+        **common,
     )
 
 
@@ -317,20 +613,34 @@ def split_credit(
     actor_type: ActorType,
     actor_id: uuid.UUID | None,
 ) -> RtoSplit | None:
-    """Split `amount` (already credited to the tenant's receipts) rent-first. Never commits.
+    """Split `amount` (already credited to the tenant's receipts): fees, rent, equity.
 
-    The caller must hold the agreement's row lock. Returns None when nothing could be applied
-    (no rent owed and escrow full); for payments that is audited as rto.split_skipped.
+    Never commits. The caller must hold the agreement's row lock. Fees due by `as_of` are
+    charged first, so this payment can cover them. Returns None when nothing could be applied
+    (no fees or rent owed and escrow full); for payments that is audited as rto.split_skipped.
     """
-    applied = rent_applied(db, agreement)
+    assess_agreement(
+        db,
+        agreement,
+        as_of,
+        trigger="payment" if kind == "payment" else "apply",
+        actor_type=actor_type,
+        actor_id=actor_id,
+    )
+    timeline = _rent_timeline(db, agreement)
+    applied = _applied(timeline)
+    fees_owed = max(
+        0, sum(f.amount for f in late_fee_history(db, agreement)) - _fees_paid(timeline)
+    )
     equity = equity_of(db, agreement)
     months = rules.months_due(agreement.start_date, rules.dar_date(as_of))
     parts = rules.split(
         amount,
         rules.rent_owed(months, agreement.monthly_rent, applied),
         max(0, agreement.purchase_price - equity),
+        fees_owed,
     )
-    if parts.rent + parts.equity == 0:
+    if parts.fee + parts.rent + parts.equity == 0:
         if kind == "payment":
             record_audit(
                 db,
@@ -348,9 +658,10 @@ def split_credit(
             db.flush()
         return None
 
-    lines = [Line(receipts_account_id, Side.DEBIT, parts.rent + parts.equity)]
-    if parts.rent:
-        lines.append(Line(agreement.rent_payable_account_id, Side.CREDIT, parts.rent))
+    to_landlord = parts.fee + parts.rent
+    lines = [Line(receipts_account_id, Side.DEBIT, to_landlord + parts.equity)]
+    if to_landlord:
+        lines.append(Line(agreement.rent_payable_account_id, Side.CREDIT, to_landlord))
     if parts.equity:
         lines.append(Line(agreement.escrow_account_id, Side.CREDIT, parts.equity))
     entry, created = ledger_service.post_entry(
@@ -375,6 +686,8 @@ def split_credit(
         kind=kind,
         payment_event_id=payment_event_id,
         source_amount=amount,
+        fee=parts.fee,
+        effective_at=as_of,
         journal_entry_id=entry.id,
         actor_type=actor_type,
         actor_id=actor_id,
@@ -395,6 +708,7 @@ def split_credit(
             "payment_event_id": str(payment_event_id) if payment_event_id else None,
             "entry_no": entry.entry_no,
             "source_amount": amount,
+            "fee": parts.fee,
             "rent": parts.rent,
             "equity": parts.equity,
             "unapplied": parts.unapplied,
@@ -500,6 +814,7 @@ def apply_unapplied(
             "split_id": str(record.id),
             "entry_no": view.entry_no,
             "source_amount": credit,
+            "fee": view.fee,
             "rent": view.rent,
             "equity": view.equity,
             "unapplied": view.unapplied,
@@ -521,10 +836,11 @@ class SplitView:
     unapplied: int
     reversed: bool
     provider_txn_id: str | None
+    fee: int = 0
 
 
 def split_views(db: Session, agreement: RtoAgreement, splits: list[RtoSplit]) -> list[SplitView]:
-    """Per-split rent/equity read from each split entry's postings."""
+    """Per-split fee/rent/equity: rent payable credit minus the recorded fee, and escrow."""
     entry_ids = [s.journal_entry_id for s in splits]
     if not entry_ids:
         return []
@@ -545,7 +861,7 @@ def split_views(db: Session, agreement: RtoAgreement, splits: list[RtoSplit]) ->
     reversed_map = ledger_service.reversed_by_map(db, entry_ids)
     views = []
     for s in splits:
-        rent = credited.get((s.journal_entry_id, agreement.rent_payable_account_id), 0)
+        rent = credited.get((s.journal_entry_id, agreement.rent_payable_account_id), 0) - s.fee
         equity = credited.get((s.journal_entry_id, agreement.escrow_account_id), 0)
         views.append(
             SplitView(
@@ -553,9 +869,10 @@ def split_views(db: Session, agreement: RtoAgreement, splits: list[RtoSplit]) ->
                 entry_no=s.journal_entry.entry_no,
                 rent=rent,
                 equity=equity,
-                unapplied=s.source_amount - rent - equity,
+                unapplied=s.source_amount - s.fee - rent - equity,
                 reversed=s.journal_entry_id in reversed_map,
                 provider_txn_id=s.payment_event.provider_txn_id if s.payment_event else None,
+                fee=s.fee,
             )
         )
     return views
@@ -568,7 +885,7 @@ def split_history(
         db.scalars(
             select(RtoSplit)
             .where(RtoSplit.agreement_id == agreement.id)
-            .order_by(RtoSplit.created_at.desc(), RtoSplit.id.desc())
+            .order_by(RtoSplit.effective_at.desc(), RtoSplit.created_at.desc(), RtoSplit.id.desc())
             .limit(limit)
         )
     )
@@ -602,12 +919,129 @@ def landlord_agreements(db: Session, landlord: User) -> list[RtoAgreement]:
     )
 
 
-def list_agreements(db: Session, *, limit: int, offset: int) -> tuple[list[RtoAgreement], int]:
-    total = db.scalar(select(func.count()).select_from(RtoAgreement)) or 0
-    items = db.scalars(
+def list_agreements(
+    db: Session,
+    *,
+    limit: int,
+    offset: int,
+    status: str | None = None,
+    now: datetime | None = None,
+) -> tuple[list[RtoAgreement], int]:
+    """Newest first. A status filter is applied in memory, since status is computed (R8)."""
+    query = select(RtoAgreement).order_by(RtoAgreement.created_at.desc(), RtoAgreement.id.desc())
+    if status is None:
+        total = db.scalar(select(func.count()).select_from(RtoAgreement)) or 0
+        return list(db.scalars(query.limit(limit).offset(offset))), total
+    now = now or datetime.now(UTC)
+    matching = [a for a in db.scalars(query) if agreement_figures(db, a, now).status == status]
+    return matching[offset : offset + limit], len(matching)
+
+
+def last_agreement(db: Session, user: User) -> RtoAgreement | None:
+    """The caller's most recent agreement as tenant, active or ended."""
+    return db.scalars(
         select(RtoAgreement)
-        .order_by(RtoAgreement.created_at.desc(), RtoAgreement.id.desc())
-        .limit(limit)
-        .offset(offset)
+        .where(RtoAgreement.tenant_user_id == user.id)
+        .order_by(RtoAgreement.is_active.desc(), RtoAgreement.created_at.desc())
+        .limit(1)
+    ).one_or_none()
+
+
+# ---- ending an agreement in default --------------------------------------------------------
+
+
+def end_agreement(
+    db: Session,
+    *,
+    agreement_id: uuid.UUID,
+    outcome: str,
+    reason: str,
+    actor_type: ActorType,
+    actor_id: uuid.UUID | None,
+    now: datetime | None = None,
+) -> RtoAgreementEnding:
+    """Convert or forfeit an agreement in default, settling its escrow, and commit (R6).
+
+    Arrears and fees go to the landlord's rent payable up to the escrow balance; the rest
+    goes back to the tenant's receipts as unapplied credit. Raises InvalidTerms,
+    AgreementNotFoundError, AgreementEndedError or NotInDefaultError.
+    """
+    from app.services.payments import ensure_receipts_account  # avoid an import cycle
+
+    if outcome not in rules.OUTCOMES:
+        raise rules.InvalidTerms("Outcome must be converted or forfeited")
+    reason = rules.validate_reason(reason)
+    agreement = _agreement_for_update(db, agreement_id)
+    if agreement is None:
+        raise AgreementNotFoundError
+    if agreement.ending is not None or not agreement.is_active:
+        raise AgreementEndedError
+    now = now or datetime.now(UTC)
+    assess_agreement(db, agreement, now, trigger="ending", actor_type=actor_type, actor_id=actor_id)
+    figures = agreement_figures(db, agreement, now)
+    if figures.status != "in_default":
+        raise NotInDefaultError
+
+    escrow = figures.equity
+    owed = figures.rent_owed_now + figures.fees_owed
+    to_landlord = min(escrow, owed)
+    to_tenant = escrow - to_landlord
+    entry = None
+    if escrow > 0:
+        lines = [Line(agreement.escrow_account_id, Side.DEBIT, escrow)]
+        if to_landlord:
+            lines.append(Line(agreement.rent_payable_account_id, Side.CREDIT, to_landlord))
+        if to_tenant:
+            receipts = ensure_receipts_account(
+                db, agreement.tenant, actor_type=actor_type, actor_id=actor_id
+            )
+            lines.append(Line(receipts.id, Side.CREDIT, to_tenant))
+        entry, _ = ledger_service.post_entry(
+            db,
+            lines=lines,
+            description=f"Rent-to-own {outcome}: settlement ({agreement.property_label})"[:200],
+            source_type=SourceType.RTO_SETTLEMENT,
+            source_ref=f"end:{agreement.id}",
+            actor_type=actor_type,
+            actor_id=actor_id,
+            commit=False,
+        )
+    ending = RtoAgreementEnding(
+        agreement_id=agreement.id,
+        outcome=outcome,
+        reason=reason,
+        escrow_balance=escrow,
+        rent_owed=figures.rent_owed_now,
+        fees_owed=figures.fees_owed,
+        to_landlord=to_landlord,
+        to_tenant=to_tenant,
+        shortfall=owed - to_landlord,
+        journal_entry_id=entry.id if entry else None,
+        actor_type=actor_type,
+        actor_id=actor_id,
     )
-    return list(items), total
+    db.add(ending)
+    agreement.is_active = False
+    db.flush()
+    record_audit(
+        db,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        action="rto.agreement_ended",
+        entity_type="rto_agreement",
+        entity_id=str(agreement.id),
+        details={
+            "outcome": outcome,
+            "reason": reason,
+            "escrow_balance": escrow,
+            "rent_owed": figures.rent_owed_now,
+            "fees_owed": figures.fees_owed,
+            "to_landlord": to_landlord,
+            "to_tenant": to_tenant,
+            "shortfall": owed - to_landlord,
+            "entry_no": entry.entry_no if entry else None,
+        },
+    )
+    db.commit()
+    db.refresh(agreement)
+    return ending

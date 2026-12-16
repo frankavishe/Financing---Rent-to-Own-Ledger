@@ -3,7 +3,18 @@
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import BigInteger, Boolean, Date, DateTime, ForeignKey, String, func, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    SmallInteger,
+    String,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -31,6 +42,13 @@ class RtoAgreement(Base):
     monthly_rent: Mapped[int] = mapped_column(BigInteger, nullable=False)
     start_date: Mapped[date] = mapped_column(Date, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    # Late terms (migration 0005), immutable like the rest.
+    grace_days: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="7")
+    late_fee_bps: Mapped[int] = mapped_column(Integer, nullable=False, server_default="500")
+    default_after_months: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, server_default="3"
+    )
+    fees_from: Mapped[date] = mapped_column(Date, nullable=False)
     escrow_account_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("ledger_accounts.id"), nullable=False, unique=True
     )
@@ -53,6 +71,9 @@ class RtoAgreement(Base):
     rent_payable_account: Mapped[LedgerAccount] = relationship(
         foreign_keys=[rent_payable_account_id], lazy="joined"
     )
+    ending: Mapped["RtoAgreementEnding | None"] = relationship(
+        back_populates="agreement", uselist=False, lazy="selectin"
+    )
 
 
 class RtoSplit(Base):
@@ -69,6 +90,10 @@ class RtoSplit(Base):
         UUID(as_uuid=True), ForeignKey("payment_events.id"), nullable=True, unique=True
     )
     source_amount: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    fee: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    effective_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
+    )
     journal_entry_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("journal_entries.id"), nullable=False, unique=True
     )
@@ -83,3 +108,65 @@ class RtoSplit(Base):
     agreement: Mapped[RtoAgreement] = relationship()
     payment_event: Mapped[PaymentEvent | None] = relationship(lazy="joined")
     journal_entry: Mapped[JournalEntry] = relationship(lazy="joined")
+
+
+class RtoLateFee(Base):
+    """One late fee for one late month (append-only; migration 0005)."""
+
+    __tablename__ = "rto_late_fees"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    agreement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("rto_agreements.id"), nullable=False
+    )
+    month_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    due_date: Mapped[date] = mapped_column(Date, nullable=False)
+    grace_deadline: Mapped[date] = mapped_column(Date, nullable=False)
+    unpaid_at_deadline: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    bps: Mapped[int] = mapped_column(Integer, nullable=False)
+    amount: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    trigger: Mapped[str] = mapped_column(String(16), nullable=False)
+    actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
+    )
+
+
+class RtoAgreementEnding(Base):
+    """The settlement of an agreement in default (append-only; one per agreement)."""
+
+    __tablename__ = "rto_agreement_endings"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    agreement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("rto_agreements.id"), nullable=False, unique=True
+    )
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    escrow_balance: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    rent_owed: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    fees_owed: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    to_landlord: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    to_tenant: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    shortfall: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id"), nullable=True, unique=True
+    )
+    actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
+    )
+
+    agreement: Mapped[RtoAgreement] = relationship(back_populates="ending")
+    journal_entry: Mapped[JournalEntry | None] = relationship(lazy="joined")
+    actor: Mapped[User | None] = relationship(lazy="joined")

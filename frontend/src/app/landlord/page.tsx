@@ -31,8 +31,8 @@ async function Agreements() {
     <Card title={`Agreements (${items.length})`}>
       <AgreementsTable agreements={items} />
       <p className="mt-4 text-xs text-stone-500">
-        Read-only. Rent received is credited to your rent payable account; equity is held in each
-        tenant&apos;s escrow.
+        Read-only. Rent and late fees received are credited to your rent payable account; equity is
+        held in each tenant&apos;s escrow. A month is late once its grace period passes.
       </p>
     </Card>
   );

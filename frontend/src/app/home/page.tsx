@@ -2,9 +2,10 @@ import Link from "next/link";
 import { Suspense } from "react";
 
 import { Card, PageShell } from "@/components/ledger/tables";
+import { LateFeesTable } from "@/components/rto/LateFeesTable";
 import { OwnershipCard } from "@/components/rto/OwnershipCard";
 import { SplitHistory } from "@/components/rto/SplitHistory";
-import { getMyAgreement } from "@/lib/rto";
+import { getMyAgreement, getMyLastAgreement } from "@/lib/rto";
 
 export const metadata = { title: "My home · RTO Ledger" };
 
@@ -19,13 +20,14 @@ export default function HomePage() {
 }
 
 async function MyHome() {
-  const agreement = await getMyAgreement();
+  // An ended agreement is no longer "mine", but its outcome and refund still matter.
+  const agreement = (await getMyAgreement()) ?? (await getMyLastAgreement());
   if (!agreement) {
     return (
       <Card title="No rent-to-own agreement yet">
         <p className="text-sm text-stone-600">
-          You have no rent-to-own agreement yet. Once one is set up, every payment you make is
-          split automatically: rent first, and the rest builds your ownership of the home.
+          You have no rent-to-own agreement yet. Once one is set up, every payment you make is split
+          automatically: rent first, and the rest builds your ownership of the home.
         </p>
         <p className="mt-3 text-sm">
           <Link href="/payments" className="text-emerald-800 hover:underline">
@@ -38,11 +40,17 @@ async function MyHome() {
   return (
     <>
       <OwnershipCard agreement={agreement} />
+      {agreement.late_fees.length > 0 ? (
+        <Card title="Late fees">
+          <LateFeesTable fees={agreement.late_fees} />
+        </Card>
+      ) : null}
       <Card title="How your payments were split">
         <SplitHistory splits={agreement.splits} />
         <p className="mt-4 text-xs text-stone-500">
-          Each payment pays the rent that is due first; the rest goes to your equity escrow. Money
-          beyond what is owed stays as unapplied credit. Every split is a permanent ledger entry.
+          Each payment pays any late fees first, then the rent that is due; the rest goes to your
+          equity escrow. Money beyond what is owed stays as unapplied credit. Every split is a
+          permanent ledger entry.
         </p>
       </Card>
     </>

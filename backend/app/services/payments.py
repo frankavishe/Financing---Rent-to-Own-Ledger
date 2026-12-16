@@ -273,9 +273,16 @@ def _post_receipt(db: Session, payment: InboundPayment, control: ControlNumber |
 
 
 def ingest(
-    db: Session, provider: PaymentProvider, raw_body: bytes, headers: Mapping[str, str]
+    db: Session,
+    provider: PaymentProvider,
+    raw_body: bytes,
+    headers: Mapping[str, str],
+    *,
+    received_at: datetime | None = None,
 ) -> IngestOutcome:
     """Verify, dedupe, match and post one provider notification.
+
+    `received_at` back-dates the event; only the development simulator passes it (phase 005).
 
     Raises InvalidSignatureError (nothing stored) or MalformedNotificationError (nothing
     stored). Everything else is recorded as a payment event.
@@ -344,6 +351,8 @@ def ingest(
             journal_entry_id=entry.id,
             payload_sha256=digest,
         )
+        if received_at is not None:
+            event.received_at = received_at
     elif invalid is not None:
         event = PaymentEvent(
             provider=provider.name,
@@ -411,10 +420,17 @@ def simulate(
     control_number: str,
     amount: int,
     txn_id: str | None = None,
+    received_at: datetime | None = None,
 ) -> IngestOutcome:
-    """Build a correctly signed mock notification and send it down the real intake path."""
+    """Build a correctly signed mock notification and send it down the real intake path.
+
+    `received_at` (development only) back-dates the receipt, so lateness can be demonstrated.
+    It must be timezone-aware and not in the future.
+    """
     if not enabled:
         raise SimulatorDisabledError
+    if received_at is not None and (received_at.tzinfo is None or received_at > datetime.now(UTC)):
+        raise ValueError("received_at must be timezone-aware and not in the future")
     raw, headers = provider.build(
         {
             "transaction_id": txn_id or f"SIM-{secrets.token_hex(6).upper()}",
@@ -423,7 +439,7 @@ def simulate(
             "currency": "TZS",
         }
     )
-    return ingest(db, provider, raw, headers)
+    return ingest(db, provider, raw, headers, received_at=received_at)
 
 
 # ---- suspense allocation -------------------------------------------------------------------

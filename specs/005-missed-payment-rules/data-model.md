@@ -41,7 +41,7 @@ because an `rto_agreement_endings` row is final.
 | Column | Type | Rules |
 |---|---|---|
 | fee | bigint NOT NULL DEFAULT 0 | ≥ 0. The fee portion credited to rent payable. |
-| effective_at | timestamptz NOT NULL | The split's business time (`as_of`). Backfilled from `created_at`. |
+| effective_at | timestamptz NOT NULL DEFAULT `clock_timestamp()` | The split's business time (`as_of`). Backfilled from `created_at`. |
 
 The table stays append-only. Per split, rent = rent-payable credit in its entry − `fee`.
 
@@ -83,7 +83,7 @@ Settlement entry, with `source_ref` = `end:<agreement_id>`:
 
 | Figure | Definition |
 |---|---|
-| rent_applied(T) | Σ rent-payable credits of the agreement's splits with `effective_at` ≤ T, net of reversals created ≤ T, minus Σ `fee` of those splits that were not reversed |
+| rent_applied(T) | Σ rent-payable credits of the agreement's splits with `effective_at` ≤ T, net of reversals posted ≤ T (`posted_at`), minus Σ `fee` of those splits that were not reversed |
 | month_unpaid(k, T) | clamp(k·rent − rent_applied(T), 0, rent) |
 | late month k (now) | now ≥ cutoff_k (midnight Dar after the grace deadline) and month_unpaid(k, now) > 0 |
 | late_months, days_late | count of late months; Dar today − grace deadline of the oldest late month |

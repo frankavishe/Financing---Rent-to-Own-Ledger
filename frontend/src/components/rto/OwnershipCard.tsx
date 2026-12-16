@@ -1,7 +1,14 @@
-import { formatTzs } from "@/lib/money";
-import { type AgreementSummary, formatCalendarDate, ownershipWidth } from "@/lib/rto-types";
+import { formatDarTime, formatTzs } from "@/lib/money";
+import {
+  type AgreementSummary,
+  STATUS_LABELS,
+  formatCalendarDate,
+  ownershipWidth,
+} from "@/lib/rto-types";
 
-/** The tenant's stake in the home: ownership %, equity paid, what is left and rent owed. */
+import { StatusBadge } from "./StatusBadge";
+
+/** The tenant's stake in the home: ownership %, equity, rent and fees owed, and status. */
 export function OwnershipCard({ agreement }: { agreement: AgreementSummary }) {
   const a = agreement;
   return (
@@ -9,7 +16,11 @@ export function OwnershipCard({ agreement }: { agreement: AgreementSummary }) {
       aria-label="Ownership"
       className="rounded-xl border border-stone-200 bg-white p-6 shadow-sm"
     >
-      <p className="text-sm text-stone-500">{a.property_label}</p>
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm text-stone-500">{a.property_label}</p>
+        <StatusBadge status={a.status} />
+      </div>
+      {a.ending ? null : <Lateness agreement={a} />}
       <p className="mt-1 text-5xl font-semibold tracking-tight text-emerald-900">
         <span data-testid="ownership-pct">{a.ownership_pct}%</span>
         <span className="ml-2 text-base font-normal text-stone-500">owned</span>
@@ -38,11 +49,22 @@ export function OwnershipCard({ agreement }: { agreement: AgreementSummary }) {
           value={formatTzs(a.rent_owed_now)}
           emphasis={a.rent_owed_now.amount > 0}
         />
+        <Figure
+          label="Late fees owed"
+          value={formatTzs(a.fees_owed)}
+          emphasis={a.fees_owed.amount > 0}
+        />
         <Figure label="Unapplied credit" value={formatTzs(a.unapplied_credit)} />
-        <Figure label="Rent paid so far" value={formatTzs(a.rent_applied)} />
+        <Figure label="Paid to landlord (rent + fees)" value={formatTzs(a.paid_to_landlord)} />
         <Figure label="Started" value={formatCalendarDate(a.start_date)} />
+        <Figure
+          label="Late terms"
+          value={`${a.grace_days} days grace · ${a.late_fee_pct}% fee · default after ${a.default_after_months}`}
+        />
       </dl>
-      {a.is_active ? null : (
+      {a.ending ? (
+        <EndingPanel agreement={a} />
+      ) : a.is_active ? null : (
         <p className="mt-4 text-sm text-amber-800">This agreement is no longer active.</p>
       )}
     </section>
@@ -64,6 +86,57 @@ function Figure({
       <dd className={`font-mono ${emphasis ? "font-semibold text-amber-800" : "text-stone-900"}`}>
         {value}
       </dd>
+    </div>
+  );
+}
+
+function Lateness({ agreement: a }: { agreement: AgreementSummary }) {
+  return (
+    <div className="mt-3 text-sm" data-testid="lateness">
+      {a.late_months > 0 ? (
+        <p className={a.status === "in_default" ? "text-red-800" : "text-amber-800"}>
+          {STATUS_LABELS[a.status]}: {a.late_months} {a.late_months === 1 ? "month" : "months"}{" "}
+          unpaid past the grace period, {a.days_late} {a.days_late === 1 ? "day" : "days"} late.
+        </p>
+      ) : (
+        <p className="text-stone-600">All rent is paid within its grace period.</p>
+      )}
+      {a.overdue_amount.amount > 0 ? (
+        <p className={a.status === "in_default" ? "text-red-800" : "text-amber-800"}>
+          <strong>Overdue now: {formatTzs(a.overdue_amount)}</strong> (unpaid rent past its grace
+          period, plus late fees). Pay this now.
+        </p>
+      ) : null}
+      {a.next_due_date && a.next_grace_deadline ? (
+        <p className="text-stone-600">
+          Next rent due {formatCalendarDate(a.next_due_date)}; pay by{" "}
+          <strong>{formatCalendarDate(a.next_grace_deadline)}</strong> to avoid a {a.late_fee_pct}%
+          late fee on that month.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function EndingPanel({ agreement: a }: { agreement: AgreementSummary }) {
+  const e = a.ending;
+  if (!e) return null;
+  return (
+    <div className="mt-4 rounded-md border border-stone-200 bg-stone-50 p-4 text-sm">
+      <p className="font-medium text-stone-900">
+        This agreement was{" "}
+        {e.outcome === "converted" ? "converted to a standard lease" : "forfeited"} on{" "}
+        {formatDarTime(e.ended_at)}.
+      </p>
+      {e.reason ? <p className="mt-1 text-stone-600">Reason: {e.reason}</p> : null}
+      <dl className="mt-3 grid grid-cols-1 gap-x-8 gap-y-2 sm:grid-cols-2">
+        <Figure label="Equity escrow at the end" value={formatTzs(e.escrow_balance)} />
+        <Figure label="Paid to landlord (arrears + fees)" value={formatTzs(e.to_landlord)} />
+        <Figure label="Returned to tenant as credit" value={formatTzs(e.to_tenant)} />
+        {e.shortfall.amount > 0 ? (
+          <Figure label="Shortfall (not collected)" value={formatTzs(e.shortfall)} emphasis />
+        ) : null}
+      </dl>
     </div>
   );
 }

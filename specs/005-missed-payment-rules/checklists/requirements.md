@@ -35,9 +35,12 @@
   (7 days by default), a percentage late fee charged once per month and covered before rent, a
   status ladder with an admin decision at default, and settling escrow to the landlord first with
   the rest refunded to the tenant as credit.
-- Three bounds are proposals awaiting review: a 28-day grace cap, a 25% fee cap, and a default
-  threshold of 3 (range 1–12).
+- The owner accepted the three proposed bounds with "continue" on 2026-12-16: a 28-day grace
+  cap, a 25% fee cap, and a default threshold of 3 (range 1–12).
 - "Split", "receipts", "rent payable" and "equity escrow" are domain terms from phases 002–004,
   not implementation choices.
 - Fees are not charged retroactively for months before go-live. This avoids surprising existing
   tenants.
+- Implementation validated 2026-12-16. Quickstart scenarios 1–9 passed (26/26 checks) against a
+  live API on a scratch database, through the API and CLI. Backend 374 tests and frontend 59
+  tests green.

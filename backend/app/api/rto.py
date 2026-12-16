@@ -8,10 +8,11 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_roles
 from app.db.session import get_db
+from app.domain import rto as rules
 from app.domain.phone import normalize_tz_phone
 from app.domain.roles import Role
 from app.domain.rto import InvalidTerms
-from app.models.rto import RtoAgreement
+from app.models.rto import RtoAgreement, RtoAgreementEnding
 from app.models.user import User
 from app.schemas.ledger import Money
 from app.schemas.rto import (
@@ -19,9 +20,14 @@ from app.schemas.rto import (
     AgreementPage,
     AgreementSummary,
     CreateAgreementIn,
+    EndAgreementIn,
+    EndingOut,
     LandlordAgreements,
+    LateCheckOut,
+    LateFeeOut,
     PartyOut,
     SplitOut,
+    Status,
 )
 from app.services import rto as rto_service
 from app.services import users as user_service
@@ -42,8 +48,36 @@ def _party(user: User) -> PartyOut:
     return PartyOut(user_id=user.id, name=user.full_name)
 
 
-def _summary(db: Session, agreement: RtoAgreement, now: datetime) -> AgreementSummary:
+def _ending(ending: RtoAgreementEnding | None, show_reason: bool) -> EndingOut | None:
+    if ending is None:
+        return None
+    return EndingOut(
+        outcome=ending.outcome,
+        reason=ending.reason if show_reason else None,
+        ended_at=ending.created_at,
+        ended_by=_party(ending.actor) if ending.actor else None,
+        escrow_balance=Money.tzs(ending.escrow_balance),
+        rent_owed=Money.tzs(ending.rent_owed),
+        fees_owed=Money.tzs(ending.fees_owed),
+        to_landlord=Money.tzs(ending.to_landlord),
+        to_tenant=Money.tzs(ending.to_tenant),
+        shortfall=Money.tzs(ending.shortfall),
+        entry_no=ending.journal_entry.entry_no if ending.journal_entry else None,
+    )
+
+
+def _is_admin(user: User | None) -> bool:
+    return user is not None and Role.PLATFORM_ADMIN.value in user.roles
+
+
+def _summary(
+    db: Session, agreement: RtoAgreement, now: datetime, viewer: User | None = None
+) -> AgreementSummary:
     f = rto_service.agreement_figures(db, agreement, now)
+    # The ending reason is admin text: shown to admins and to the tenant it concerns.
+    show_reason = _is_admin(viewer) or (
+        viewer is not None and viewer.id == agreement.tenant_user_id
+    )
     return AgreementSummary(
         id=agreement.id,
         property_label=agreement.property_label,
@@ -63,6 +97,18 @@ def _summary(db: Session, agreement: RtoAgreement, now: datetime) -> AgreementSu
         months_due=f.months_due,
         rent_owed_now=Money.tzs(f.rent_owed_now),
         unapplied_credit=Money.tzs(f.unapplied_credit),
+        grace_days=agreement.grace_days,
+        late_fee_pct=rules.format_fee_pct(agreement.late_fee_bps),
+        default_after_months=agreement.default_after_months,
+        status=f.status,
+        late_months=f.late_months,
+        days_late=f.days_late,
+        fees_owed=Money.tzs(f.fees_owed),
+        next_due_date=f.next_due_date,
+        next_grace_deadline=f.next_grace_deadline,
+        paid_to_landlord=Money.tzs(f.paid_to_landlord),
+        overdue_amount=Money.tzs(f.overdue_amount),
+        ending=_ending(agreement.ending, show_reason),
     )
 
 
@@ -72,10 +118,12 @@ def _split_out(view: rto_service.SplitView) -> SplitOut:
         id=s.id,
         kind=s.kind,
         created_at=s.created_at,
+        effective_at=s.effective_at,
         entry_no=view.entry_no,
         payment_event_id=s.payment_event_id,
         provider_txn_id=view.provider_txn_id,
         source_amount=Money.tzs(s.source_amount),
+        fee=Money.tzs(view.fee),
         rent=Money.tzs(view.rent),
         equity=Money.tzs(view.equity),
         unapplied=Money.tzs(view.unapplied),
@@ -83,10 +131,25 @@ def _split_out(view: rto_service.SplitView) -> SplitOut:
     )
 
 
-def _detail(db: Session, agreement: RtoAgreement) -> AgreementDetail:
-    summary = _summary(db, agreement, datetime.now(UTC))
+def _fee_out(fee) -> LateFeeOut:
+    return LateFeeOut(
+        id=fee.id,
+        month_index=fee.month_index,
+        due_date=fee.due_date,
+        grace_deadline=fee.grace_deadline,
+        unpaid_at_deadline=Money.tzs(fee.unpaid_at_deadline),
+        late_fee_pct=rules.format_fee_pct(fee.bps),
+        amount=Money.tzs(fee.amount),
+        trigger=fee.trigger,
+        created_at=fee.created_at,
+    )
+
+
+def _detail(db: Session, agreement: RtoAgreement, viewer: User | None = None) -> AgreementDetail:
+    summary = _summary(db, agreement, datetime.now(UTC), viewer)
     splits = [_split_out(v) for v in rto_service.split_history(db, agreement)]
-    return AgreementDetail(**summary.model_dump(), splits=splits)
+    fees = [_fee_out(f) for f in rto_service.late_fee_history(db, agreement)]
+    return AgreementDetail(**summary.model_dump(), splits=splits, late_fees=fees)
 
 
 def _user_by_phone(db: Session, raw_phone: str, missing: str) -> User:
@@ -112,6 +175,11 @@ def create_agreement(
     tenant = _user_by_phone(db, body.tenant_phone, "Tenant not found")
     landlord = _user_by_phone(db, body.landlord_phone, "Landlord not found")
     try:
+        fee_bps = (
+            rules.DEFAULT_FEE_BPS
+            if body.late_fee_pct is None
+            else rules.parse_fee_pct(body.late_fee_pct)
+        )
         agreement = rto_service.create_agreement(
             db,
             tenant=tenant,
@@ -122,6 +190,13 @@ def create_agreement(
             start_date=body.start_date,
             actor_type="user",
             actor_id=admin.id,
+            grace_days=(rules.DEFAULT_GRACE_DAYS if body.grace_days is None else body.grace_days),
+            late_fee_bps=fee_bps,
+            default_after_months=(
+                rules.DEFAULT_AFTER_MONTHS
+                if body.default_after_months is None
+                else body.default_after_months
+            ),
         )
     except InvalidTerms as exc:
         raise HTTPException(status_code=_422, detail=str(exc)) from None
@@ -135,20 +210,36 @@ def create_agreement(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="Tenant already has an active agreement"
         ) from None
-    return _detail(db, agreement)
+    return _detail(db, agreement, admin)
 
 
 @router.get("/agreements", response_model=AgreementPage)
 def list_agreements(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
-    _: User = Depends(require_admin),
+    status_filter: Status | None = Query(None, alias="status"),
+    admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> AgreementPage:
-    items, total = rto_service.list_agreements(db, limit=limit, offset=offset)
     now = datetime.now(UTC)
+    items, total = rto_service.list_agreements(
+        db, limit=limit, offset=offset, status=status_filter, now=now
+    )
     return AgreementPage(
-        items=[_summary(db, a, now) for a in items], total=total, limit=limit, offset=offset
+        items=[_summary(db, a, now, admin) for a in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post("/late-check", response_model=LateCheckOut)
+def late_check(admin: User = Depends(require_admin), db: Session = Depends(get_db)) -> LateCheckOut:
+    result = rto_service.assess_all(db, trigger="check", actor_type="user", actor_id=admin.id)
+    return LateCheckOut(
+        agreements_checked=result.agreements_checked,
+        fees_charged=result.fees_charged,
+        fee_total=Money.tzs(result.fee_total),
     )
 
 
@@ -164,7 +255,20 @@ def my_agreement(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="No rent-to-own agreement"
         )
-    return _detail(db, agreement)
+    return _detail(db, agreement, user)
+
+
+@router.get("/agreements/me/last", response_model=AgreementDetail)
+def my_last_agreement(
+    user: User = Depends(get_current_user), db: Session = Depends(get_db)
+) -> AgreementDetail:
+    """The caller's most recent agreement as tenant, active or ended (shows the outcome)."""
+    agreement = rto_service.last_agreement(db, user)
+    if agreement is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="No rent-to-own agreement"
+        )
+    return _detail(db, agreement, user)
 
 
 @router.get("/agreements/{agreement_id}", response_model=AgreementDetail)
@@ -176,7 +280,40 @@ def get_agreement(
     agreement = rto_service.visible_agreement(db, agreement_id, user)
     if agreement is None:
         raise _NOT_FOUND
-    return _detail(db, agreement)
+    return _detail(db, agreement, user)
+
+
+@router.post("/agreements/{agreement_id}/end", response_model=AgreementDetail)
+def end_agreement(
+    agreement_id: uuid.UUID,
+    body: EndAgreementIn,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AgreementDetail:
+    try:
+        rto_service.end_agreement(
+            db,
+            agreement_id=agreement_id,
+            outcome=body.outcome,
+            reason=body.reason,
+            actor_type="user",
+            actor_id=admin.id,
+        )
+    except InvalidTerms as exc:
+        raise HTTPException(status_code=_422, detail=str(exc)) from None
+    except rto_service.AgreementNotFoundError:
+        raise _NOT_FOUND from None
+    except rto_service.AgreementEndedError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Agreement has already ended"
+        ) from None
+    except rto_service.NotInDefaultError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Agreement is not in default"
+        ) from None
+    agreement = rto_service.get_agreement(db, agreement_id)
+    assert agreement is not None  # noqa: S101 - just ended
+    return _detail(db, agreement, admin)
 
 
 @router.post(
@@ -222,5 +359,7 @@ def landlord_agreements(
 ) -> LandlordAgreements:
     now = datetime.now(UTC)
     return LandlordAgreements(
-        items=[_summary(db, a, now) for a in rto_service.landlord_agreements(db, landlord)]
+        items=[
+            _summary(db, a, now, landlord) for a in rto_service.landlord_agreements(db, landlord)
+        ]
     )

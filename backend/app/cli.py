@@ -15,12 +15,17 @@ Ledger (Phase 002):
 Payments (Phase 003):
     uv run python -m app.cli issue-control-number --phone 0712345123
     uv run python -m app.cli simulate-payment --control-number 912345678903 --amount 250000 \
-        [--txn-id SIM-1]          # development only; disabled when APP_ENV=production
+        [--txn-id SIM-1] [--received-at 2027-03-07T10:00:00+03:00]
+                                  # development only; disabled when APP_ENV=production
 
 Rent-to-own (Phase 004):
     uv run python -m app.cli create-agreement --tenant-phone 0712345123 \
         --landlord-phone 0754222333 --property "Kigamboni plot 12" --price 60000000 \
-        --rent 200000 --start 2027-01-05
+        --rent 200000 --start 2027-01-05 [--grace-days 7] [--late-fee-pct 5.00] \
+        [--default-after 3]
+
+Missed-payment rules (Phase 005):
+    uv run python -m app.cli assess-late   # charge due late fees; safe to run daily
 
 When --password is omitted the password is prompted for (not echoed).
 Output never includes phone numbers or passwords.
@@ -31,7 +36,7 @@ import getpass
 import re
 import sys
 from collections.abc import Callable, Sequence
-from datetime import date
+from datetime import UTC, date, datetime
 
 from sqlalchemy.orm import Session
 
@@ -40,6 +45,7 @@ from app.core.config import get_settings
 from app.domain.ledger import MAX_AMOUNT, AccountType, Line, Side
 from app.domain.phone import normalize_tz_phone
 from app.domain.roles import ALL_ROLES
+from app.domain.rto import parse_fee_pct
 from app.services import ledger as ledger_service
 from app.services import payments as payments_service
 from app.services import rto as rto_service
@@ -88,6 +94,10 @@ def _build_parser() -> argparse.ArgumentParser:
     simulate.add_argument("--control-number", required=True)
     simulate.add_argument("--amount", required=True, help="Whole shillings")
     simulate.add_argument("--txn-id", help="Provider transaction id (default: random SIM-...)")
+    simulate.add_argument(
+        "--received-at",
+        help="Back-date the receipt (ISO time with timezone; development only, not future)",
+    )
 
     agreement = sub.add_parser("create-agreement", help="Create a rent-to-own agreement")
     agreement.add_argument("--tenant-phone", required=True)
@@ -96,6 +106,11 @@ def _build_parser() -> argparse.ArgumentParser:
     agreement.add_argument("--price", required=True, help="Purchase price, whole shillings")
     agreement.add_argument("--rent", required=True, help="Monthly rent, whole shillings")
     agreement.add_argument("--start", required=True, help="Start date, YYYY-MM-DD")
+    agreement.add_argument("--grace-days", default="7", help="Grace period in days, 0-28")
+    agreement.add_argument("--late-fee-pct", default="5.00", help="Late fee %%, 0.00-25.00")
+    agreement.add_argument("--default-after", default="3", help="Late months to default, 1-12")
+
+    sub.add_parser("assess-late", help="Charge due late fees on all active agreements")
     return parser
 
 
@@ -195,6 +210,16 @@ def _payments_command(db: Session, args: argparse.Namespace) -> int:
     txn_id = args.txn_id.strip() if args.txn_id else None
     if txn_id is not None and not re.fullmatch(r"[A-Za-z0-9._-]{1,50}", txn_id):
         raise _UsageError("txn-id must be 1-50 letters, digits, '.', '_' or '-'")
+    received_at = None
+    if args.received_at:
+        try:
+            received_at = datetime.fromisoformat(args.received_at.strip())
+        except ValueError:
+            raise _UsageError("received-at must be an ISO date-time with a timezone") from None
+        if received_at.tzinfo is None:
+            raise _UsageError("received-at must include a timezone, e.g. +03:00")
+        if received_at > datetime.now(UTC):
+            raise _UsageError("received-at cannot be in the future")
     result = payments_service.simulate(
         db,
         get_mock_provider(),
@@ -202,6 +227,7 @@ def _payments_command(db: Session, args: argparse.Namespace) -> int:
         control_number=args.control_number.strip(),
         amount=int(amount),
         txn_id=txn_id,
+        received_at=received_at,
     )
     prefix = "duplicate " if result.duplicate else ""
     entry = f" entry #{result.entry_no}" if result.entry_no is not None else ""
@@ -214,6 +240,22 @@ def _whole_shillings(raw: str, label: str) -> int:
     if not raw.isdigit() or not 0 < int(raw) <= MAX_AMOUNT:
         raise _UsageError(f"{label} must be a positive whole number of shillings")
     return int(raw)
+
+
+def _small_int(raw: str, label: str) -> int:
+    raw = raw.strip()
+    if not raw.isdigit() or len(raw) > 3:
+        raise _UsageError(f"{label} must be a whole number")
+    return int(raw)
+
+
+def _assess_late_command(db: Session) -> int:
+    result = rto_service.assess_all(db, trigger="operator", actor_type="operator", actor_id=None)
+    print(
+        f"checked {result.agreements_checked} agreements, charged {result.fees_charged} fees,"
+        f" total TZS {result.fee_total:,}"
+    )
+    return 0
 
 
 def _rto_command(db: Session, args: argparse.Namespace) -> int:
@@ -237,6 +279,9 @@ def _rto_command(db: Session, args: argparse.Namespace) -> int:
         start_date=start,
         actor_type="operator",
         actor_id=None,
+        grace_days=_small_int(args.grace_days, "grace-days"),
+        late_fee_bps=parse_fee_pct(args.late_fee_pct),
+        default_after_months=_small_int(args.default_after, "default-after"),
     )
     print(f"agreement {agreement.id} escrow {agreement.escrow_account.code}")
     return 0
@@ -263,6 +308,8 @@ def main(argv: Sequence[str] | None = None, session_factory: SessionFactory | No
             return _payments_command(db, args)
         if args.command == "create-agreement":
             return _rto_command(db, args)
+        if args.command == "assess-late":
+            return _assess_late_command(db)
         if args.command == "create-user":
             name = args.name.strip()
             if not 2 <= len(name) <= 120:

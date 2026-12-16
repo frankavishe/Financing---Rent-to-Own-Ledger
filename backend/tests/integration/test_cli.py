@@ -320,3 +320,72 @@ def test_create_agreement_errors(db: Session, capsys) -> None:
     assert "price must be a positive whole number" in err
     for needle in ("715000666", "754222333"):
         assert needle not in err
+
+
+# ---- missed-payment rules (Phase 005) ------------------------------------------------------
+
+
+def test_create_agreement_with_late_terms(db: Session, capsys) -> None:
+    from app.models import RtoAgreement
+
+    _rto_parties(db)
+    code = _create_agreement(
+        db, "--grace-days", "3", "--late-fee-pct", "2.5", "--default-after", "2"
+    )
+    assert code == 0
+    agreement = db.scalars(select(RtoAgreement)).one()
+    assert (agreement.grace_days, agreement.late_fee_bps, agreement.default_after_months) == (
+        3,
+        250,
+        2,
+    )
+
+
+def test_create_agreement_rejects_bad_late_terms(db: Session, capsys) -> None:
+    _rto_parties(db)
+    assert _create_agreement(db, "--late-fee-pct", "30") == 1
+    assert _create_agreement(db, "--grace-days", "29") == 1
+    assert _create_agreement(db, "--default-after", "x") == 1
+    err = capsys.readouterr().err
+    assert "Late fee must be between 0.00% and 25.00%" in err
+    assert "Grace period must be between 0 and 28 days" in err
+    assert "default-after must be a whole number" in err
+
+
+def test_assess_late(db: Session, capsys) -> None:
+    from app.models import RtoLateFee
+
+    _rto_parties(db)
+    assert _create_agreement(db, "--start", "2026-03-05") == 0  # later --start wins
+    capsys.readouterr()
+    assert _run(db, "assess-late") == 0
+    out = capsys.readouterr().out
+    fees = db.scalars(select(RtoLateFee)).all()
+    assert len(fees) >= 3
+    assert out.startswith(f"checked 1 agreements, charged {len(fees)} fees, total TZS ")
+    assert _run(db, "assess-late") == 0
+    assert "charged 0 fees" in capsys.readouterr().out
+    [run, _] = _audit(db, "rto.late_check_run")
+    assert run.actor_type == "operator"
+    for needle in ("715000666", "754222333"):
+        assert needle not in out
+
+
+def test_simulate_payment_received_at(db: Session, capsys) -> None:
+    from tests.conftest import issue_number
+
+    tenant, _ = _rto_parties(db)
+    number = issue_number(db, tenant)
+    base = ("simulate-payment", "--control-number", number, "--amount", "1000")
+    assert _run(db, *base, "--received-at", "2099-01-01T10:00:00+03:00") == 1
+    assert _run(db, *base, "--received-at", "2026-03-01T10:00:00") == 1  # no timezone
+    assert _run(db, *base, "--received-at", "yesterday") == 1
+    err = capsys.readouterr().err
+    assert "cannot be in the future" in err and "must include a timezone" in err
+    assert (
+        _run(db, *base, "--txn-id", "SIM-BACK", "--received-at", "2026-03-01T10:00:00+03:00") == 0
+    )
+    from app.models import PaymentEvent
+
+    event = db.scalars(select(PaymentEvent)).one()
+    assert event.received_at.isoformat().startswith("2026-03-01T07:00:00")

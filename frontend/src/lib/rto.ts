@@ -3,7 +3,12 @@ import "server-only";
 import { redirect } from "next/navigation";
 
 import { ApiError, apiFetch } from "./api";
-import type { AgreementDetail, AgreementPage, LandlordAgreements } from "./rto-types";
+import type {
+  AgreementDetail,
+  AgreementPage,
+  AgreementStatus,
+  LandlordAgreements,
+} from "./rto-types";
 import { getSessionToken } from "./session";
 
 /** Authenticated GET against the rent-to-own API; an expired session goes to /login. */
@@ -30,11 +35,16 @@ async function orNull<T>(promise: Promise<T>): Promise<T | null> {
 /** null when the current user has no active agreement as tenant. */
 export const getMyAgreement = () => orNull(rtoGet<AgreementDetail>("/rto/agreements/me"));
 
+/** The tenant's most recent agreement, active or ended (to show an outcome); null if none. */
+export const getMyLastAgreement = () => orNull(rtoGet<AgreementDetail>("/rto/agreements/me/last"));
+
 /** null when the agreement does not exist or is not visible to the current user. */
 export const getAgreement = (id: string) =>
   orNull(rtoGet<AgreementDetail>(`/rto/agreements/${encodeURIComponent(id)}`));
 
-export const listAgreements = (limit = 100) =>
-  rtoGet<AgreementPage>(`/rto/agreements?limit=${limit}`);
+export const listAgreements = (limit = 100, status?: AgreementStatus) =>
+  rtoGet<AgreementPage>(
+    `/rto/agreements?limit=${limit}${status ? `&status=${encodeURIComponent(status)}` : ""}`,
+  );
 
 export const getLandlordAgreements = () => rtoGet<LandlordAgreements>("/rto/landlord/agreements");

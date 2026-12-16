@@ -174,8 +174,15 @@ def make_agreement(
     rent: int = 200_000,
     start=None,
     label: str = "Kigamboni plot 12, house B",
+    grace_days: int = 7,
+    late_fee_bps: int = 0,
+    default_after_months: int = 3,
 ):
-    """Create an agreement through the service, as an operator. `start` defaults to today (Dar)."""
+    """Create an agreement through the service, as an operator. `start` defaults to today (Dar).
+
+    The late fee defaults to 0% here (not the production 5%) so that phase 004 scenarios keep
+    their expectations; phase 005 tests set it explicitly (005 research R9).
+    """
     from datetime import UTC, datetime
 
     from app.domain.rto import dar_date
@@ -191,6 +198,9 @@ def make_agreement(
         start_date=start or dar_date(datetime.now(UTC)),
         actor_type="operator",
         actor_id=None,
+        grace_days=grace_days,
+        late_fee_bps=late_fee_bps,
+        default_after_months=default_after_months,
     )
 
 
@@ -208,3 +218,39 @@ def simulate(client: TestClient, number: str, amount: int, txn_id: str) -> dict:
     r = signed_webhook(client, mock_payload(transaction_id=txn_id, reference=number, amount=amount))
     assert r.status_code == 200, r.text
     return r.json()
+
+
+# ---- missed-payment helpers (Phase 005) ----------------------------------------------------
+
+
+def dar(y: int, m: int, d: int, hh: int = 12, mm: int = 0):
+    """A timezone-aware moment on the Dar es Salaam clock."""
+    from datetime import datetime
+
+    from app.domain.rto import DAR
+
+    return datetime(y, m, d, hh, mm, tzinfo=DAR)
+
+
+def pay_at(db: Session, number: str, amount: int, txn_id: str, when) -> dict:
+    """Simulate a payment received at `when` (in the past) through the real intake path."""
+    from app.adapters.payments import get_mock_provider
+    from app.services import payments as payments_service
+
+    result = payments_service.simulate(
+        db,
+        get_mock_provider(),
+        enabled=True,
+        control_number=number,
+        amount=amount,
+        txn_id=txn_id,
+        received_at=when,
+    )
+    return {"event_id": result.event.id, "outcome": result.outcome.value}
+
+
+def trial_balance_ok(db: Session) -> bool:
+    from app.services import ledger as ledger_service
+
+    _, debits, credits = ledger_service.trial_balance(db)
+    return debits == credits

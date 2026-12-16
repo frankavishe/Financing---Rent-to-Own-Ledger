@@ -61,3 +61,28 @@ describe("AgreementForm", () => {
     expect(submitted?.get("start_date")).toBe("2027-01-05");
   });
 });
+
+describe("AgreementForm late terms", () => {
+  it("defaults to 7 days, 5.00% and 3 months, and validates them", () => {
+    render(<AgreementForm action={async () => ({})} />);
+    expect(screen.getByLabelText(/^Grace period/)).toHaveValue("7");
+    expect(screen.getByLabelText(/^Late fee/)).toHaveValue("5.00");
+    expect(screen.getByLabelText(/^Default after/)).toHaveValue("3");
+    fill();
+    const submit = screen.getByRole("button", { name: "Create agreement" });
+    expect(submit).toBeEnabled();
+
+    fireEvent.change(screen.getByLabelText(/^Late fee/), { target: { value: "30" } });
+    expect(screen.getByText("0.00–25.00, at most 2 decimals")).toBeInTheDocument();
+    expect(submit).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/^Late fee/), { target: { value: "2.5" } });
+    fireEvent.change(screen.getByLabelText(/^Grace period/), { target: { value: "29" } });
+    expect(screen.getByText("0–28 days")).toBeInTheDocument();
+    expect(submit).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/^Grace period/), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText(/^Default after/), { target: { value: "13" } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/^Default after/), { target: { value: "1" } });
+    expect(submit).toBeEnabled();
+  });
+});

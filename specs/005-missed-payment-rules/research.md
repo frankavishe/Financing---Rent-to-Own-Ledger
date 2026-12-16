@@ -39,17 +39,18 @@ there is no write-off flow yet.
 - the moment of the apply for applies
 
 `rent_applied(db, agreement, as_of=T)` sums only splits whose `effective_at` is at or before T,
-less reversals created at or before T. The fee basis for month *k* is
+less reversals posted at or before T (the reversal entry's `posted_at`). The fee basis for month *k* is
 `month_unpaid(k, rent, rent_applied(as_of=cutoff_k))`. `rto_splits` also gets a `fee` column.
 For each split, rent = rent-payable credit in its entry − `fee`.
 
-**Rationale**: A fee must not depend on when lateness is checked (SC-001). `JournalEntry.created_at`
+**Rationale**: A fee must not depend on when lateness is checked (SC-001). `JournalEntry.posted_at`
 is the wall-clock insert time, and it differs from the payment's business time when a
 notification is late or tests use back-dated simulations. Existing 004 rows backfill
-`effective_at = created_at` and `fee = 0`.
+`effective_at = created_at` and `fee = 0`. New rows default `effective_at` to the insert time
+(`clock_timestamp()`) when a caller does not set it.
 
 **Rejected**:
-- Using `JournalEntry.created_at`: it gives wrong bases for back-dated payments.
+- Using `JournalEntry.posted_at`: it gives wrong bases for back-dated payments.
 - Snapshotting rent applied on every split: redundant with the postings.
 
 ## R4 – When fees are charged: lazily, plus a daily check
