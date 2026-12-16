@@ -40,6 +40,7 @@ function agreement(over: Partial<AgreementSummary> = {}): AgreementSummary {
     paid_to_landlord: tzs(0),
     overdue_amount: tzs(630_000),
     ending: null,
+    co_buyer_count: 1,
     ...over,
   };
 }
@@ -49,27 +50,37 @@ const noop = async () => ({});
 describe("EndAgreementForm", () => {
   it("renders nothing unless the agreement is in default", () => {
     const { container } = render(
-      <EndAgreementForm action={noop} agreement={agreement({ status: "late" })} />,
+      <EndAgreementForm
+        action={noop}
+        agreement={agreement({ status: "late" })}
+      />,
     );
     expect(container).toBeEmptyDOMElement();
   });
 
   it("previews the settlement: arrears and fees to the landlord, the rest back", () => {
     render(<EndAgreementForm action={noop} agreement={agreement()} />);
-    expect(screen.getByText("To landlord (arrears + fees)").nextElementSibling).toHaveTextContent(
-      "TZS 630,000",
-    );
-    expect(screen.getByText("Back to tenant as credit").nextElementSibling).toHaveTextContent(
-      "TZS 1,370,000",
-    );
-    expect(screen.queryByText("Shortfall (not collected)")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("To landlord (arrears + fees)").nextElementSibling,
+    ).toHaveTextContent("TZS 630,000");
+    expect(
+      screen.getByText("Back to tenant as credit").nextElementSibling,
+    ).toHaveTextContent("TZS 1,370,000");
+    expect(
+      screen.queryByText("Shortfall (not collected)"),
+    ).not.toBeInTheDocument();
   });
 
   it("shows a shortfall when escrow does not cover what is owed", () => {
-    render(<EndAgreementForm action={noop} agreement={agreement({ equity: tzs(400_000) })} />);
-    expect(screen.getByText("Shortfall (not collected)").nextElementSibling).toHaveTextContent(
-      "TZS 230,000",
+    render(
+      <EndAgreementForm
+        action={noop}
+        agreement={agreement({ equity: tzs(400_000) })}
+      />,
     );
+    expect(
+      screen.getByText("Shortfall (not collected)").nextElementSibling,
+    ).toHaveTextContent("TZS 230,000");
   });
 
   it("needs an outcome, a reason and confirmation before it submits", async () => {
@@ -83,16 +94,22 @@ describe("EndAgreementForm", () => {
     expect(submit).toBeDisabled();
 
     fireEvent.click(screen.getByLabelText(/^Forfeit/));
-    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: "ab" } });
+    fireEvent.change(screen.getByLabelText(/^Reason/), {
+      target: { value: "ab" },
+    });
     fireEvent.click(screen.getByLabelText(/I understand/));
     expect(submit).toBeDisabled(); // reason too short
 
-    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: "Tenant moved out" } });
+    fireEvent.change(screen.getByLabelText(/^Reason/), {
+      target: { value: "Tenant moved out" },
+    });
     expect(submit).toBeEnabled();
     await act(async () => {
       fireEvent.click(submit);
     });
-    expect(await screen.findByRole("status")).toHaveTextContent("Agreement forfeited");
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Agreement forfeited",
+    );
     expect(submitted?.get("outcome")).toBe("forfeited");
     expect(submitted?.get("reason")).toBe("Tenant moved out");
     expect(submitted?.get("agreement_id")).toBe("a1");

@@ -4,7 +4,7 @@ An alternative financing and rent-to-own ledger for Tanzania. It turns mobile-mo
 
 **Stack:** Next.js (frontend) · FastAPI + uv (backend) · PostgreSQL 16 in Docker Compose · built phase by phase with Spec Kit.
 
-> **📍 You are here:** Phases **001–005 are done**. Next up: **006 Co-buying cap table** (not started).
+> **📍 You are here:** Phases **001–006 are done**. Next up: **007 Chama multi-signature escrow** (not started).
 
 ---
 
@@ -17,8 +17,8 @@ An alternative financing and rent-to-own ledger for Tanzania. It turns mobile-mo
 | 003 | Payments intake (mocked mobile money + control numbers) | ✅ Done | `specs/003-payments-intake` | `d68070d` |
 | 004 | Rent-to-own split & equity vesting | ✅ Done | `specs/004-rto-split-vesting` | `06076fa`, `63b564a` |
 | 005 | Missed-payment rules | ✅ Done | `specs/005-missed-payment-rules` | `ed0d73c` |
-| 006 | Co-buying cap table | ⏭ Next | — | — |
-| 007 | Chama multi-signature escrow | ⬜ Planned | — | — |
+| 006 | Co-buying cap table | ✅ Done | `specs/006-co-buying-cap-table` | (uncommitted) |
+| 007 | Chama multi-signature escrow | ⏭ Next | — | — |
 | 008 | Subdivision calculator + legal vault | ⬜ Planned | — | — |
 | 009 | Alternative credit scoring | ⬜ Planned | — | — |
 | 010 | Lender portal | ⬜ Planned | — | — |
@@ -58,15 +58,17 @@ An alternative financing and rent-to-own ledger for Tanzania. It turns mobile-mo
 - Payments now cover **fees → rent → equity**, in that order.
 - An admin can convert an agreement in default to a standard lease or forfeit equity. Tenants, landlords and admins all see where each agreement stands.
 
+### 006 — Co-buying cap table ✅
+- Up to 10 co-buyers (family or partners) share one agreement. The original tenant is the lead.
+- Each co-buyer's payments are split under the shared agreement and attributed to them. Rent is shared; only equity counts toward ownership shares.
+- A real-time cap table, computed from the ledger, shows each co-buyer's contribution, share of equity and share of the property.
+- When an agreement ends, the escrow left is returned to the co-buyers in proportion to what they put in.
+
 ---
 
 ## Upcoming phases
 
-### 006 — Co-buying cap table ⏭ *Next*
-- Several people (family or partners) co-buy one unit.
-- A real-time cap table shows each contributor's exact equity share, based on the funds they actually deposited.
-
-### 007 — Chama multi-signature escrow
+### 007 — Chama multi-signature escrow ⏭ *Next*
 - Group land-pooling wallets for cooperatives and chamas.
 - Money goes out only to a verified land seller or surveyor, and only after a set quorum of Chama admins approve (OTP or app prompt).
 

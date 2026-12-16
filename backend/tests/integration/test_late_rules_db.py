@@ -148,7 +148,7 @@ def test_endings_are_append_only_and_add_up(connection: Connection, parties) -> 
     for sql in (
         "UPDATE rto_agreement_endings SET reason = 'x'",
         "DELETE FROM rto_agreement_endings",
-        "TRUNCATE rto_agreement_endings",
+        "TRUNCATE rto_agreement_endings CASCADE",
     ):
         _raises(connection, sql, "is append-only")
 
@@ -162,8 +162,8 @@ def test_split_fee_cannot_be_negative(connection: Connection, parties) -> None: 
         connection.execute(
             text(
                 "INSERT INTO rto_splits (agreement_id, kind, payment_event_id, source_amount, "
-                "fee, journal_entry_id, actor_type) VALUES (:a, 'payment', :ev, 5, -1, :e, "
-                "'system')"
+                "fee, journal_entry_id, actor_type, payer_user_id) VALUES (:a, 'payment', :ev, 5, "
+                "-1, :e, 'system', (SELECT tenant_user_id FROM rto_agreements WHERE id = :a))"
             ),
             {"a": a, "ev": _event(connection), "e": _entry(connection)},
         )

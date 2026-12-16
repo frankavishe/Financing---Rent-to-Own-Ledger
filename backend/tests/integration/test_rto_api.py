@@ -253,6 +253,13 @@ def test_landlord_list_puts_active_first(
     connection.execute(
         text("UPDATE rto_agreements SET is_active = false WHERE id = :a"), {"a": first["id"]}
     )
+    connection.execute(  # an agreement only ends with its memberships (phase 006)
+        text(
+            "UPDATE rto_co_buyers SET left_at = now(), left_reason = 'ended'"
+            " WHERE agreement_id = :a"
+        ),
+        {"a": first["id"]},
+    )
     second = _create(client, admin, property_label="Second home").json()
     r = client.get("/rto/landlord/agreements", headers=_headers(client, LANDLORD_PHONE))
     assert [a["id"] for a in r.json()["items"]] == [second["id"], first["id"]]

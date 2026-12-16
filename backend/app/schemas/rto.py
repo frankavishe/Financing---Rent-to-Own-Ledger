@@ -39,6 +39,12 @@ class PartyOut(BaseModel):
     name: str
 
 
+class EndingReturnOut(BaseModel):
+    user_id: uuid.UUID
+    name: str
+    amount: Money
+
+
 class EndingOut(BaseModel):
     outcome: Outcome
     reason: str | None  # null for landlords: it is admin text
@@ -51,6 +57,39 @@ class EndingOut(BaseModel):
     to_tenant: Money
     shortfall: Money
     entry_no: int | None
+    # Admins see every return, a co-buyer only their own, landlords none (phase 006).
+    returns: list[EndingReturnOut] = []
+
+
+LeftReason = Literal["removed", "ended"]
+
+
+class CoBuyerOut(BaseModel):
+    user_id: uuid.UUID
+    name: str
+    is_lead: bool
+    joined_at: datetime
+    left_at: datetime | None
+    left_reason: LeftReason | None
+    unapplied_credit: Money | None = None  # admins only, for the apply-credit picker
+
+
+class CapTableRowOut(BaseModel):
+    user_id: uuid.UUID
+    name: str
+    is_lead: bool
+    left_reason: LeftReason | None
+    contributed: Money
+    equity_share_pct: str
+    property_pct: str
+
+
+class CapTableOut(BaseModel):
+    rows: list[CapTableRowOut]
+    unattributed: Money | None
+    total_contributed: Money
+    total_property_pct: str
+    shares_sum_below_100: bool
 
 
 class AgreementSummary(BaseModel):
@@ -84,6 +123,7 @@ class AgreementSummary(BaseModel):
     paid_to_landlord: Money  # rent + fees from splits, plus the settlement's landlord part
     overdue_amount: Money  # unpaid rent of late months plus fees owed; 0 when not late
     ending: EndingOut | None
+    co_buyer_count: int  # live co-buyers; all co-buyers at ending for ended agreements
 
 
 class SplitOut(BaseModel):
@@ -100,6 +140,7 @@ class SplitOut(BaseModel):
     equity: Money
     unapplied: Money
     reversed: bool
+    payer: PartyOut
 
 
 class LateFeeOut(BaseModel):
@@ -117,6 +158,20 @@ class LateFeeOut(BaseModel):
 class AgreementDetail(AgreementSummary):
     splits: list[SplitOut]
     late_fees: list[LateFeeOut]
+    co_buyers: list[CoBuyerOut]
+    cap_table: CapTableOut
+
+
+class AddCoBuyerIn(BaseModel):
+    phone: PhoneIn
+
+
+class RemoveCoBuyerIn(BaseModel):
+    reason: str = Field(max_length=2000)  # trimmed and checked (3-500) by the domain rules
+
+
+class ApplyCreditIn(BaseModel):
+    user_id: uuid.UUID | None = None  # omitted: the lead's credit
 
 
 class EndAgreementIn(BaseModel):
@@ -137,5 +192,10 @@ class AgreementPage(BaseModel):
     offset: int
 
 
+class LandlordAgreementItem(AgreementSummary):
+    co_buyers: list[CoBuyerOut]
+    cap_table: CapTableOut
+
+
 class LandlordAgreements(BaseModel):
-    items: list[AgreementSummary]
+    items: list[LandlordAgreementItem]

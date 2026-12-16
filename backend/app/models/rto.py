@@ -1,4 +1,7 @@
-"""Rent-to-own tables (migration 0004). Agreement terms are immutable; splits are append-only."""
+"""Rent-to-own tables (migrations 0004-0006). Agreement terms are immutable; splits are append-only.
+
+Phase 006 adds memberships (rto_co_buyers: the tenant is the lead) and per-co-buyer ending returns.
+"""
 
 import uuid
 from datetime import date, datetime
@@ -74,6 +77,12 @@ class RtoAgreement(Base):
     ending: Mapped["RtoAgreementEnding | None"] = relationship(
         back_populates="agreement", uselist=False, lazy="selectin"
     )
+    co_buyers: Mapped[list["RtoCoBuyer"]] = relationship(
+        back_populates="agreement",
+        lazy="selectin",
+        order_by="(RtoCoBuyer.joined_at, RtoCoBuyer.id)",
+        viewonly=True,
+    )
 
 
 class RtoSplit(Base):
@@ -97,6 +106,9 @@ class RtoSplit(Base):
     journal_entry_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("journal_entries.id"), nullable=False, unique=True
     )
+    payer_user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=False
+    )
     actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
     actor_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
@@ -106,6 +118,7 @@ class RtoSplit(Base):
     )
 
     agreement: Mapped[RtoAgreement] = relationship()
+    payer: Mapped[User] = relationship(foreign_keys=[payer_user_id], lazy="joined")
     payment_event: Mapped[PaymentEvent | None] = relationship(lazy="joined")
     journal_entry: Mapped[JournalEntry] = relationship(lazy="joined")
 
@@ -170,3 +183,69 @@ class RtoAgreementEnding(Base):
     agreement: Mapped[RtoAgreement] = relationship(back_populates="ending")
     journal_entry: Mapped[JournalEntry | None] = relationship(lazy="joined")
     actor: Mapped[User | None] = relationship(lazy="joined")
+    returns: Mapped[list["RtoEndingReturn"]] = relationship(
+        lazy="selectin", order_by="RtoEndingReturn.created_at", viewonly=True
+    )
+
+
+class RtoCoBuyer(Base):
+    """One person's membership of one agreement (migration 0006).
+
+    Never deleted; the leave columns are set once (removal or ending), enforced by a trigger.
+    """
+
+    __tablename__ = "rto_co_buyers"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    agreement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("rto_agreements.id"), nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=False
+    )
+    is_lead: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    joined_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
+    )
+    added_by_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    added_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
+    )
+    left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    left_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    removed_by_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    removed_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
+    )
+    remove_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    agreement: Mapped[RtoAgreement] = relationship(back_populates="co_buyers")
+    user: Mapped[User] = relationship(foreign_keys=[user_id], lazy="joined")
+
+    @property
+    def is_live(self) -> bool:
+        return self.left_at is None
+
+
+class RtoEndingReturn(Base):
+    """One co-buyer's share of the escrow returned at an ending (append-only; 0006)."""
+
+    __tablename__ = "rto_ending_returns"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    ending_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("rto_agreement_endings.id"), nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=False
+    )
+    amount: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
+    )
+
+    user: Mapped[User] = relationship(lazy="joined")

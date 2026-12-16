@@ -50,7 +50,8 @@ Validation guides: Phase 001
 [`specs/002-double-entry-ledger/quickstart.md`](specs/002-double-entry-ledger/quickstart.md), Phase 003
 [`specs/003-payments-intake/quickstart.md`](specs/003-payments-intake/quickstart.md), Phase 004
 [`specs/004-rto-split-vesting/quickstart.md`](specs/004-rto-split-vesting/quickstart.md), Phase 005
-[`specs/005-missed-payment-rules/quickstart.md`](specs/005-missed-payment-rules/quickstart.md).
+[`specs/005-missed-payment-rules/quickstart.md`](specs/005-missed-payment-rules/quickstart.md), Phase 006
+[`specs/006-co-buying-cap-table/quickstart.md`](specs/006-co-buying-cap-table/quickstart.md).
 
 ## Ledger (Phase 002)
 
@@ -180,6 +181,46 @@ assess-late` with `backend\` as its working directory.
   demos only, `simulate-payment … --received-at 2026-03-01T10:00:00+03:00` to back-date a
   payment.
 
+## Co-buying cap table (Phase 006)
+
+One agreement can have up to **10 co-buyers** (family or partners). The agreement's tenant is
+the **lead**; an admin adds others by phone. A person can be a live co-buyer on only one active
+agreement at a time (a database guarantee).
+
+- **Payments:** every co-buyer pays with their own control number. Each payment is split under
+  the shared agreement (fees → rent → equity) and the split records its **payer**. Rent and fees
+  are shared: whichever payment comes first covers them. Only equity counts toward the cap table.
+- **Cap table:** computed from the ledger on every read, never stored. A co-buyer's contribution
+  is the escrow credited by their own non-reversed splits. Each row shows the amount, the share
+  of the equity and the share of the property, both rounded down to 0.01% (so shares may add up
+  to a little under 100%). Escrow posted by a manual adjusting entry shows as *unattributed*.
+- **Removing:** an admin can remove a co-buyer who is not the lead and has contributed no
+  equity, with a 3–500 character reason. Memberships are never deleted; a removed person can be
+  added again later.
+- **Ending:** converting or forfeiting returns the escrow left after arrears and fees to the
+  co-buyers in proportion to their contributions (largest remainder, so the amounts are exact),
+  in the same single settlement entry. Each co-buyer's share lands in their own receipts as
+  unapplied credit. Every membership ends, so each co-buyer can join a new agreement.
+- **Who sees what:** co-buyers see the co-buyer names, the cap table, their own splits and their
+  own return. Landlords see the names and the cap table, never the splits. Admins see everything,
+  including the payer on every split and each co-buyer's unapplied credit. No phone number appears
+  in any response, audit record, log or CLI output.
+
+```powershell
+cd backend
+uv run python -m app.cli add-co-buyer --agreement <agreement-uuid> --phone 0713000444
+# prints: added co-buyer; agreement <id> now has 2 co-buyers
+uv run python -m app.cli remove-co-buyer --agreement <agreement-uuid> --user <user-uuid> `
+  --reason "Added by mistake"
+```
+
+- **Web:** a cap table on `/home` (when there are co-buyers) and per agreement on `/landlord`;
+  the admin agreement page has the co-buyers panel, the cap table, apply-credit per co-buyer and
+  a Payer column in the split history.
+- **API:** `POST /rto/agreements/{id}/co-buyers`, `POST /rto/agreements/{id}/co-buyers/{user_id}/remove`,
+  and an optional `{ "user_id": … }` body on `POST /rto/agreements/{id}/apply-credit` (see
+  [`contracts/api.md`](specs/006-co-buying-cap-table/contracts/api.md)).
+
 ## Checks
 
 | Where | Command |
@@ -207,8 +248,8 @@ The project owner reviews, commits and pushes every phase.
 | 003 | Payments intake (mocked mobile money, control numbers) | ✅ |
 | 004 | Rent-to-own contracts: payment split + equity vesting | ✅ |
 | 005 | RTO missed-payment rules: grace, late fees, default, convert/forfeit | ✅ |
-| 006 | Co-buying cap table | next |
-| 007 | Chama land pooling + multi-sig approvals | |
+| 006 | Co-buying cap table | ✅ |
+| 007 | Chama land pooling + multi-sig approvals | next |
 | 008 | Subdivision calculator + legal vault | |
 | 009 | Alternative credit scoring | |
 | 010 | Lender portal | |

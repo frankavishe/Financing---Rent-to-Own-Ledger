@@ -16,16 +16,24 @@ from app.models.rto import RtoAgreement, RtoAgreementEnding
 from app.models.user import User
 from app.schemas.ledger import Money
 from app.schemas.rto import (
+    AddCoBuyerIn,
     AgreementDetail,
     AgreementPage,
     AgreementSummary,
+    ApplyCreditIn,
+    CapTableOut,
+    CapTableRowOut,
+    CoBuyerOut,
     CreateAgreementIn,
     EndAgreementIn,
     EndingOut,
+    EndingReturnOut,
+    LandlordAgreementItem,
     LandlordAgreements,
     LateCheckOut,
     LateFeeOut,
     PartyOut,
+    RemoveCoBuyerIn,
     SplitOut,
     Status,
 )
@@ -48,9 +56,27 @@ def _party(user: User) -> PartyOut:
     return PartyOut(user_id=user.id, name=user.full_name)
 
 
-def _ending(ending: RtoAgreementEnding | None, show_reason: bool) -> EndingOut | None:
+def _is_admin(user: User | None) -> bool:
+    return user is not None and Role.PLATFORM_ADMIN.value in user.roles
+
+
+def _is_member(agreement: RtoAgreement, viewer: User | None) -> bool:
+    return viewer is not None and rto_service.is_member(agreement, viewer.id)
+
+
+def _ending(
+    ending: RtoAgreementEnding | None, show_reason: bool, viewer: User | None
+) -> EndingOut | None:
+    """Returns: all for admins, a co-buyer's own for a co-buyer, none for anyone else (R7)."""
     if ending is None:
         return None
+    if _is_admin(viewer):
+        returns = list(ending.returns)
+    elif _is_member(ending.agreement, viewer):
+        assert viewer is not None  # noqa: S101 - _is_member checked it
+        returns = [r for r in ending.returns if r.user_id == viewer.id]
+    else:
+        returns = []
     return EndingOut(
         outcome=ending.outcome,
         reason=ending.reason if show_reason else None,
@@ -63,20 +89,32 @@ def _ending(ending: RtoAgreementEnding | None, show_reason: bool) -> EndingOut |
         to_tenant=Money.tzs(ending.to_tenant),
         shortfall=Money.tzs(ending.shortfall),
         entry_no=ending.journal_entry.entry_no if ending.journal_entry else None,
+        returns=[
+            EndingReturnOut(user_id=r.user_id, name=r.user.full_name, amount=Money.tzs(r.amount))
+            for r in returns
+        ],
     )
 
 
-def _is_admin(user: User | None) -> bool:
-    return user is not None and Role.PLATFORM_ADMIN.value in user.roles
+def _co_buyer_count(agreement: RtoAgreement) -> int:
+    """Live co-buyers; for an ended agreement, those who were live at the ending."""
+    if agreement.ending is not None:
+        return sum(1 for m in agreement.co_buyers if m.left_reason == "ended")
+    return sum(1 for m in agreement.co_buyers if m.left_at is None)
 
 
 def _summary(
     db: Session, agreement: RtoAgreement, now: datetime, viewer: User | None = None
 ) -> AgreementSummary:
     f = rto_service.agreement_figures(db, agreement, now)
-    # The ending reason is admin text: shown to admins and to the tenant it concerns.
-    show_reason = _is_admin(viewer) or (
-        viewer is not None and viewer.id == agreement.tenant_user_id
+    # The ending reason is admin text: shown to admins and to every co-buyer (006 R7).
+    member = _is_member(agreement, viewer)
+    show_reason = _is_admin(viewer) or member
+    # A co-buyer sees their own unapplied credit; everyone else sees the lead's (as in 004).
+    unapplied = (
+        rto_service.unapplied_credit_of(db, viewer.id)
+        if member and viewer is not None
+        else f.unapplied_credit
     )
     return AgreementSummary(
         id=agreement.id,
@@ -96,7 +134,7 @@ def _summary(
         rent_applied=Money.tzs(f.rent_applied),
         months_due=f.months_due,
         rent_owed_now=Money.tzs(f.rent_owed_now),
-        unapplied_credit=Money.tzs(f.unapplied_credit),
+        unapplied_credit=Money.tzs(unapplied),
         grace_days=agreement.grace_days,
         late_fee_pct=rules.format_fee_pct(agreement.late_fee_bps),
         default_after_months=agreement.default_after_months,
@@ -108,7 +146,8 @@ def _summary(
         next_grace_deadline=f.next_grace_deadline,
         paid_to_landlord=Money.tzs(f.paid_to_landlord),
         overdue_amount=Money.tzs(f.overdue_amount),
-        ending=_ending(agreement.ending, show_reason),
+        ending=_ending(agreement.ending, show_reason, viewer),
+        co_buyer_count=_co_buyer_count(agreement),
     )
 
 
@@ -128,6 +167,7 @@ def _split_out(view: rto_service.SplitView) -> SplitOut:
         equity=Money.tzs(view.equity),
         unapplied=Money.tzs(view.unapplied),
         reversed=view.reversed,
+        payer=_party(s.payer),
     )
 
 
@@ -145,11 +185,66 @@ def _fee_out(fee) -> LateFeeOut:
     )
 
 
+def _co_buyers(db: Session, agreement: RtoAgreement, viewer: User | None) -> list[CoBuyerOut]:
+    admin = _is_admin(viewer)
+    return [
+        CoBuyerOut(
+            user_id=m.user_id,
+            name=m.user.full_name,
+            is_lead=m.is_lead,
+            joined_at=m.joined_at,
+            left_at=m.left_at,
+            left_reason=m.left_reason,
+            unapplied_credit=(
+                Money.tzs(rto_service.unapplied_credit_of(db, m.user_id))
+                if admin and m.left_at is None
+                else None
+            ),
+        )
+        for m in agreement.co_buyers
+    ]
+
+
+def _cap_table(db: Session, agreement: RtoAgreement) -> CapTableOut:
+    t = rto_service.cap_table(db, agreement)
+    return CapTableOut(
+        rows=[
+            CapTableRowOut(
+                user_id=r.member.user_id,
+                name=r.member.user.full_name,
+                is_lead=r.member.is_lead,
+                left_reason=r.member.left_reason,
+                contributed=Money.tzs(r.contributed),
+                equity_share_pct=f"{r.equity_share_pct:.2f}",
+                property_pct=f"{r.property_pct:.2f}",
+            )
+            for r in t.rows
+        ],
+        unattributed=Money.tzs(t.unattributed) if t.unattributed else None,
+        total_contributed=Money.tzs(t.total_contributed),
+        total_property_pct=f"{t.total_property_pct:.2f}",
+        shares_sum_below_100=t.shares_sum_below_100,
+    )
+
+
 def _detail(db: Session, agreement: RtoAgreement, viewer: User | None = None) -> AgreementDetail:
+    """Admins see every split; a co-buyer only their own; anyone else none (006 R7)."""
     summary = _summary(db, agreement, datetime.now(UTC), viewer)
-    splits = [_split_out(v) for v in rto_service.split_history(db, agreement)]
+    if _is_admin(viewer):
+        views = rto_service.split_history(db, agreement)
+    elif _is_member(agreement, viewer):
+        assert viewer is not None  # noqa: S101 - _is_member checked it
+        views = rto_service.split_history(db, agreement, payer_user_id=viewer.id)
+    else:
+        views = []
     fees = [_fee_out(f) for f in rto_service.late_fee_history(db, agreement)]
-    return AgreementDetail(**summary.model_dump(), splits=splits, late_fees=fees)
+    return AgreementDetail(
+        **summary.model_dump(),
+        splits=[_split_out(v) for v in views],
+        late_fees=fees,
+        co_buyers=_co_buyers(db, agreement, viewer),
+        cap_table=_cap_table(db, agreement),
+    )
 
 
 def _user_by_phone(db: Session, raw_phone: str, missing: str) -> User:
@@ -323,15 +418,24 @@ def end_agreement(
 )
 def apply_credit(
     agreement_id: uuid.UUID,
+    body: ApplyCreditIn | None = None,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> SplitOut:
     try:
         record = rto_service.apply_unapplied(
-            db, agreement_id=agreement_id, actor_type="user", actor_id=admin.id
+            db,
+            agreement_id=agreement_id,
+            actor_type="user",
+            actor_id=admin.id,
+            user_id=body.user_id if body is not None else None,
         )
     except rto_service.AgreementNotFoundError:
         raise _NOT_FOUND from None
+    except rto_service.NotCoBuyerError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Not a co-buyer of this agreement"
+        ) from None
     except rto_service.AgreementInactiveError:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="Agreement is not active"
@@ -350,6 +454,90 @@ def apply_credit(
     return _split_out(rto_service.split_views(db, agreement, [record])[0])
 
 
+# ---- admin: co-buyers (phase 006) ----------------------------------------------------------
+
+_INACTIVE = HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Agreement is not active")
+
+
+@router.post(
+    "/agreements/{agreement_id}/co-buyers",
+    response_model=AgreementDetail,
+    status_code=status.HTTP_201_CREATED,
+)
+def add_co_buyer(
+    agreement_id: uuid.UUID,
+    body: AddCoBuyerIn,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AgreementDetail:
+    if rto_service.get_agreement(db, agreement_id) is None:
+        raise _NOT_FOUND
+    person = _user_by_phone(db, body.phone, "No user with that phone")
+    try:
+        agreement = rto_service.add_co_buyer(
+            db, agreement_id=agreement_id, user=person, actor_type="user", actor_id=admin.id
+        )
+    except rto_service.AgreementNotFoundError:
+        raise _NOT_FOUND from None
+    except rto_service.AgreementInactiveError:
+        raise _INACTIVE from None
+    except rto_service.SamePartyError:
+        raise HTTPException(status_code=_422, detail="The landlord cannot be a co-buyer") from None
+    except rto_service.NotATenantError:
+        raise HTTPException(status_code=_422, detail="Co-buyer must have the tenant role") from None
+    except rto_service.AlreadyCoBuyerError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Already a co-buyer on an active agreement",
+        ) from None
+    except rto_service.CoBuyerLimitError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"An agreement can have at most {rules.MAX_CO_BUYERS} co-buyers",
+        ) from None
+    return _detail(db, agreement, admin)
+
+
+@router.post(
+    "/agreements/{agreement_id}/co-buyers/{user_id}/remove", response_model=AgreementDetail
+)
+def remove_co_buyer(
+    agreement_id: uuid.UUID,
+    user_id: uuid.UUID,
+    body: RemoveCoBuyerIn,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AgreementDetail:
+    try:
+        agreement = rto_service.remove_co_buyer(
+            db,
+            agreement_id=agreement_id,
+            user_id=user_id,
+            reason=body.reason,
+            actor_type="user",
+            actor_id=admin.id,
+        )
+    except InvalidTerms as exc:
+        raise HTTPException(status_code=_422, detail=str(exc)) from None
+    except rto_service.AgreementNotFoundError:
+        raise _NOT_FOUND from None
+    except rto_service.AgreementInactiveError:
+        raise _INACTIVE from None
+    except rto_service.NotCoBuyerError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Not a co-buyer of this agreement"
+        ) from None
+    except rto_service.LeadRemovalError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="The lead co-buyer cannot be removed"
+        ) from None
+    except rto_service.ContributedError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Co-buyer has contributed equity"
+        ) from None
+    return _detail(db, agreement, admin)
+
+
 # ---- landlord ------------------------------------------------------------------------------
 
 
@@ -360,6 +548,11 @@ def landlord_agreements(
     now = datetime.now(UTC)
     return LandlordAgreements(
         items=[
-            _summary(db, a, now, landlord) for a in rto_service.landlord_agreements(db, landlord)
+            LandlordAgreementItem(
+                **_summary(db, a, now, landlord).model_dump(),
+                co_buyers=_co_buyers(db, a, landlord),
+                cap_table=_cap_table(db, a),
+            )
+            for a in rto_service.landlord_agreements(db, landlord)
         ]
     )

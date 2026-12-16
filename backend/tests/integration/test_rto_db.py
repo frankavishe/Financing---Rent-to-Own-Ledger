@@ -170,7 +170,8 @@ def _split(conn: Connection, agreement, kind: str, event) -> uuid.UUID:
     return conn.execute(
         text(
             "INSERT INTO rto_splits (agreement_id, kind, payment_event_id, source_amount, "
-            "journal_entry_id, actor_type) VALUES (:a, :k, :ev, 5, :e, 'system') RETURNING id"
+            "journal_entry_id, actor_type, payer_user_id) VALUES (:a, :k, :ev, 5, :e, 'system', "
+            "(SELECT tenant_user_id FROM rto_agreements WHERE id = :a)) RETURNING id"
         ),
         {"a": agreement, "k": kind, "ev": event, "e": _entry(conn)},
     ).scalar_one()

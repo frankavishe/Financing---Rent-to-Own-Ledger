@@ -8,8 +8,17 @@ import {
 
 import { StatusBadge } from "./StatusBadge";
 
-/** The tenant's stake in the home: ownership %, equity, rent and fees owed, and status. */
-export function OwnershipCard({ agreement }: { agreement: AgreementSummary }) {
+/**
+ * The agreement's stake in the home: ownership %, equity, rent and fees owed, and status.
+ * `ownReturn` (a co-buyer's own page) labels the ending's return as "your share".
+ */
+export function OwnershipCard({
+  agreement,
+  ownReturn = false,
+}: {
+  agreement: AgreementSummary;
+  ownReturn?: boolean;
+}) {
   const a = agreement;
   return (
     <section
@@ -54,8 +63,14 @@ export function OwnershipCard({ agreement }: { agreement: AgreementSummary }) {
           value={formatTzs(a.fees_owed)}
           emphasis={a.fees_owed.amount > 0}
         />
-        <Figure label="Unapplied credit" value={formatTzs(a.unapplied_credit)} />
-        <Figure label="Paid to landlord (rent + fees)" value={formatTzs(a.paid_to_landlord)} />
+        <Figure
+          label="Unapplied credit"
+          value={formatTzs(a.unapplied_credit)}
+        />
+        <Figure
+          label="Paid to landlord (rent + fees)"
+          value={formatTzs(a.paid_to_landlord)}
+        />
         <Figure label="Started" value={formatCalendarDate(a.start_date)} />
         <Figure
           label="Late terms"
@@ -63,9 +78,11 @@ export function OwnershipCard({ agreement }: { agreement: AgreementSummary }) {
         />
       </dl>
       {a.ending ? (
-        <EndingPanel agreement={a} />
+        <EndingPanel agreement={a} ownReturn={ownReturn} />
       ) : a.is_active ? null : (
-        <p className="mt-4 text-sm text-amber-800">This agreement is no longer active.</p>
+        <p className="mt-4 text-sm text-amber-800">
+          This agreement is no longer active.
+        </p>
       )}
     </section>
   );
@@ -83,7 +100,9 @@ function Figure({
   return (
     <div className="flex items-baseline justify-between gap-4 border-b border-stone-100 pb-2">
       <dt className="text-stone-500">{label}</dt>
-      <dd className={`font-mono ${emphasis ? "font-semibold text-amber-800" : "text-stone-900"}`}>
+      <dd
+        className={`font-mono ${emphasis ? "font-semibold text-amber-800" : "text-stone-900"}`}
+      >
         {value}
       </dd>
     </div>
@@ -94,47 +113,100 @@ function Lateness({ agreement: a }: { agreement: AgreementSummary }) {
   return (
     <div className="mt-3 text-sm" data-testid="lateness">
       {a.late_months > 0 ? (
-        <p className={a.status === "in_default" ? "text-red-800" : "text-amber-800"}>
-          {STATUS_LABELS[a.status]}: {a.late_months} {a.late_months === 1 ? "month" : "months"}{" "}
-          unpaid past the grace period, {a.days_late} {a.days_late === 1 ? "day" : "days"} late.
+        <p
+          className={
+            a.status === "in_default" ? "text-red-800" : "text-amber-800"
+          }
+        >
+          {STATUS_LABELS[a.status]}: {a.late_months}{" "}
+          {a.late_months === 1 ? "month" : "months"} unpaid past the grace
+          period, {a.days_late} {a.days_late === 1 ? "day" : "days"} late.
         </p>
       ) : (
-        <p className="text-stone-600">All rent is paid within its grace period.</p>
+        <p className="text-stone-600">
+          All rent is paid within its grace period.
+        </p>
       )}
       {a.overdue_amount.amount > 0 ? (
-        <p className={a.status === "in_default" ? "text-red-800" : "text-amber-800"}>
-          <strong>Overdue now: {formatTzs(a.overdue_amount)}</strong> (unpaid rent past its grace
-          period, plus late fees). Pay this now.
+        <p
+          className={
+            a.status === "in_default" ? "text-red-800" : "text-amber-800"
+          }
+        >
+          <strong>Overdue now: {formatTzs(a.overdue_amount)}</strong> (unpaid
+          rent past its grace period, plus late fees). Pay this now.
         </p>
       ) : null}
       {a.next_due_date && a.next_grace_deadline ? (
         <p className="text-stone-600">
           Next rent due {formatCalendarDate(a.next_due_date)}; pay by{" "}
-          <strong>{formatCalendarDate(a.next_grace_deadline)}</strong> to avoid a {a.late_fee_pct}%
-          late fee on that month.
+          <strong>{formatCalendarDate(a.next_grace_deadline)}</strong> to avoid
+          a {a.late_fee_pct}% late fee on that month.
         </p>
       ) : null}
     </div>
   );
 }
 
-function EndingPanel({ agreement: a }: { agreement: AgreementSummary }) {
+function EndingPanel({
+  agreement: a,
+  ownReturn,
+}: {
+  agreement: AgreementSummary;
+  ownReturn: boolean;
+}) {
   const e = a.ending;
   if (!e) return null;
+  const coBuying = a.co_buyer_count > 1;
   return (
     <div className="mt-4 rounded-md border border-stone-200 bg-stone-50 p-4 text-sm">
       <p className="font-medium text-stone-900">
         This agreement was{" "}
-        {e.outcome === "converted" ? "converted to a standard lease" : "forfeited"} on{" "}
-        {formatDarTime(e.ended_at)}.
+        {e.outcome === "converted"
+          ? "converted to a standard lease"
+          : "forfeited"}{" "}
+        on {formatDarTime(e.ended_at)}.
       </p>
-      {e.reason ? <p className="mt-1 text-stone-600">Reason: {e.reason}</p> : null}
+      {e.reason ? (
+        <p className="mt-1 text-stone-600">Reason: {e.reason}</p>
+      ) : null}
       <dl className="mt-3 grid grid-cols-1 gap-x-8 gap-y-2 sm:grid-cols-2">
-        <Figure label="Equity escrow at the end" value={formatTzs(e.escrow_balance)} />
-        <Figure label="Paid to landlord (arrears + fees)" value={formatTzs(e.to_landlord)} />
-        <Figure label="Returned to tenant as credit" value={formatTzs(e.to_tenant)} />
+        <Figure
+          label="Equity escrow at the end"
+          value={formatTzs(e.escrow_balance)}
+        />
+        <Figure
+          label="Paid to landlord (arrears + fees)"
+          value={formatTzs(e.to_landlord)}
+        />
+        <Figure
+          label={
+            coBuying
+              ? "Returned to co-buyers as credit"
+              : "Returned to tenant as credit"
+          }
+          value={formatTzs(e.to_tenant)}
+        />
+        {coBuying
+          ? e.returns.map((r) => (
+              <Figure
+                key={r.user_id}
+                label={
+                  ownReturn
+                    ? "Your share, returned as credit"
+                    : `Returned to ${r.name}`
+                }
+                value={formatTzs(r.amount)}
+                emphasis={ownReturn}
+              />
+            ))
+          : null}
         {e.shortfall.amount > 0 ? (
-          <Figure label="Shortfall (not collected)" value={formatTzs(e.shortfall)} emphasis />
+          <Figure
+            label="Shortfall (not collected)"
+            value={formatTzs(e.shortfall)}
+            emphasis
+          />
         ) : null}
       </dl>
     </div>

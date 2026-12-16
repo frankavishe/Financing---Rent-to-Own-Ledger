@@ -389,3 +389,71 @@ def test_simulate_payment_received_at(db: Session, capsys) -> None:
 
     event = db.scalars(select(PaymentEvent)).one()
     assert event.received_at.isoformat().startswith("2026-03-01T07:00:00")
+
+
+# ---- co-buying (Phase 006) -----------------------------------------------------------------
+
+
+def test_add_and_remove_co_buyer(db: Session, capsys) -> None:
+    from app.models import RtoAgreement
+    from tests.conftest import make_tenant
+
+    _rto_parties(db)
+    assert _create_agreement(db) == 0
+    agreement = db.scalars(select(RtoAgreement)).one()
+    juma = make_tenant(db, "0713000444", "Juma Ali")
+    capsys.readouterr()
+
+    assert _run(db, "add-co-buyer", "--agreement", str(agreement.id), "--phone", "0713000444") == 0
+    out = capsys.readouterr().out
+    assert out.strip() == f"added co-buyer; agreement {agreement.id} now has 2 co-buyers"
+
+    code = _run(
+        db,
+        "remove-co-buyer",
+        "--agreement",
+        str(agreement.id),
+        "--user",
+        str(juma.id),
+        "--reason",
+        "Added by mistake",
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    assert out.strip() == f"removed co-buyer; agreement {agreement.id} now has 1 co-buyers"
+    [added] = _audit(db, "rto.co_buyer_added")
+    [removed] = _audit(db, "rto.co_buyer_removed")
+    assert added.actor_type == removed.actor_type == "operator"
+    assert removed.details["reason"] == "Added by mistake"
+
+
+def test_co_buyer_refusals(db: Session, capsys) -> None:
+    from app.models import RtoAgreement
+    from tests.conftest import make_tenant
+
+    tenant, _ = _rto_parties(db)
+    assert _create_agreement(db) == 0
+    agreement = db.scalars(select(RtoAgreement)).one()
+    make_tenant(db, "0713000444", "Juma Ali")
+    a = str(agreement.id)
+    capsys.readouterr()
+
+    assert _run(db, "add-co-buyer", "--agreement", a, "--phone", "0715000666") == 1
+    assert _run(db, "add-co-buyer", "--agreement", a, "--phone", "0754222333") == 1
+    assert _run(db, "add-co-buyer", "--agreement", a, "--phone", "0799999999") == 1
+    assert _run(db, "add-co-buyer", "--agreement", "nope", "--phone", "0713000444") == 1
+    remove = ("remove-co-buyer", "--agreement", a, "--user", str(tenant.id), "--reason")
+    assert _run(db, *remove, "Lead leaves") == 1
+    assert _run(db, *remove, "x") == 1
+    err = capsys.readouterr().err
+    for message in (
+        "Already a co-buyer on an active agreement",
+        "The landlord cannot be a co-buyer",
+        "No user with that phone",
+        "agreement must be a uuid",
+        "The lead co-buyer cannot be removed",
+        "Reason must be 3-500 characters",
+    ):
+        assert message in err
+    for needle in ("715000666", "754222333", "713000444", "799999999"):
+        assert needle not in err

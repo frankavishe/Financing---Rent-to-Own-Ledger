@@ -10,6 +10,12 @@ Rent and equity amounts are not stored; they are read back from ledger postings 
 Phase 005 adds missed-payment rules: late fees are append-only obligation rows (not ledger
 postings) charged once per late month, paid first by later splits; status is computed, never
 stored; an agreement in default can be ended with one settlement entry (005 research R2-R6).
+Phase 006 adds co-buying: an agreement has memberships (rto_co_buyers; the tenant is the lead)
+and is reached through a person's live membership. Every split records its payer; a co-buyer's
+contribution is the escrow credit of their non-reversed splits, and the cap table is computed
+from those on read. An ending returns the escrow left to the co-buyers by largest remainder
+(006 research R1-R9).
+
 Phone numbers never reach audit details, logs or ledger descriptions (constitution VII).
 """
 
@@ -18,7 +24,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -26,7 +32,14 @@ from app.domain import rto as rules
 from app.domain.ledger import AccountType, Line, Side, SourceType
 from app.domain.roles import Role
 from app.models.ledger import JournalEntry, LedgerAccount, Posting
-from app.models.rto import RtoAgreement, RtoAgreementEnding, RtoLateFee, RtoSplit
+from app.models.rto import (
+    RtoAgreement,
+    RtoAgreementEnding,
+    RtoCoBuyer,
+    RtoEndingReturn,
+    RtoLateFee,
+    RtoSplit,
+)
 from app.models.user import User
 from app.services import ledger as ledger_service
 from app.services.audit import ActorType, record_audit
@@ -75,6 +88,26 @@ class NotInDefaultError(Exception):
 
 
 class AgreementEndedError(Exception):
+    pass
+
+
+class AlreadyCoBuyerError(Exception):
+    pass
+
+
+class CoBuyerLimitError(Exception):
+    pass
+
+
+class LeadRemovalError(Exception):
+    pass
+
+
+class ContributedError(Exception):
+    pass
+
+
+class NotCoBuyerError(Exception):
     pass
 
 
@@ -132,22 +165,60 @@ def _receipts_account(db: Session, tenant_id: uuid.UUID) -> LedgerAccount | None
 # ---- agreements ----------------------------------------------------------------------------
 
 
-def active_agreement(db: Session, tenant_id: uuid.UUID) -> RtoAgreement | None:
-    return db.scalars(
-        select(RtoAgreement).where(
-            RtoAgreement.tenant_user_id == tenant_id, RtoAgreement.is_active.is_(True)
-        )
-    ).one_or_none()
-
-
-def active_agreement_for_update(db: Session, tenant_id: uuid.UUID) -> RtoAgreement | None:
-    """The tenant's active agreement, row-locked until the transaction ends (research R2)."""
-    return db.scalars(
+def _via_live_membership(user_id: uuid.UUID):
+    return (
         select(RtoAgreement)
-        .where(RtoAgreement.tenant_user_id == tenant_id, RtoAgreement.is_active.is_(True))
+        .join(RtoCoBuyer, RtoCoBuyer.agreement_id == RtoAgreement.id)
+        .where(
+            RtoCoBuyer.user_id == user_id,
+            RtoCoBuyer.left_at.is_(None),
+            RtoAgreement.is_active.is_(True),
+        )
+    )
+
+
+def live_membership(
+    db: Session, user_id: uuid.UUID, agreement_id: uuid.UUID | None = None
+) -> RtoCoBuyer | None:
+    """`user_id`'s live membership (of `agreement_id`, when given), read fresh."""
+    query = select(RtoCoBuyer).where(RtoCoBuyer.user_id == user_id, RtoCoBuyer.left_at.is_(None))
+    if agreement_id is not None:
+        query = query.where(RtoCoBuyer.agreement_id == agreement_id)
+    return db.scalars(query.execution_options(populate_existing=True)).one_or_none()
+
+
+def live_co_buyer_count(db: Session, agreement_id: uuid.UUID) -> int:
+    return (
+        db.scalar(
+            select(func.count())
+            .select_from(RtoCoBuyer)
+            .where(RtoCoBuyer.agreement_id == agreement_id, RtoCoBuyer.left_at.is_(None))
+        )
+        or 0
+    )
+
+
+def active_agreement(db: Session, user_id: uuid.UUID) -> RtoAgreement | None:
+    """The active agreement `user_id` is a live co-buyer of (006 research R6)."""
+    return db.scalars(_via_live_membership(user_id)).one_or_none()
+
+
+def active_agreement_for_update(db: Session, user_id: uuid.UUID) -> RtoAgreement | None:
+    """The person's active agreement, row-locked until the transaction ends (004 R2, 006 R6).
+
+    The membership is re-read once the lock is held: someone removed while we waited for it
+    gets None, so their payment stays unsplit.
+    """
+    agreement = db.scalars(
+        _via_live_membership(user_id)
         .with_for_update(of=RtoAgreement)
         .execution_options(populate_existing=True)
     ).one_or_none()
+    if agreement is None or not agreement.is_active:
+        return None
+    if live_membership(db, user_id, agreement.id) is None:
+        return None
+    return agreement
 
 
 def _agreement_for_update(db: Session, agreement_id: uuid.UUID) -> RtoAgreement | None:
@@ -192,7 +263,7 @@ def create_agreement(
         raise NotATenantError
     if Role.LANDLORD.value not in landlord.roles:
         raise NotALandlordError
-    if active_agreement(db, tenant.id) is not None:
+    if live_membership(db, tenant.id) is not None:
         raise AgreementExistsError
 
     agreement_id = uuid.uuid4()  # known up front so the escrow code is deterministic (R9)
@@ -233,8 +304,19 @@ def create_agreement(
         with db.begin_nested():
             db.add(agreement)
             db.flush()
+            db.add(
+                RtoCoBuyer(
+                    agreement_id=agreement.id,
+                    user_id=tenant.id,
+                    is_lead=True,
+                    added_by_type=actor_type,
+                    added_by_id=actor_id,
+                )
+            )
+            db.flush()
     except IntegrityError:
-        raise AgreementExistsError from None  # lost a race on uq_rto_agreements_active_tenant
+        # lost a race on uq_rto_agreements_active_tenant or uq_rto_co_buyers_live_user
+        raise AgreementExistsError from None
 
     record_audit(
         db,
@@ -607,13 +689,14 @@ def split_credit(
     amount: int,
     as_of: datetime,
     receipts_account_id: uuid.UUID,
+    payer_user_id: uuid.UUID,
     payment_event_id: uuid.UUID | None,
     source_ref: str,
     description: str,
     actor_type: ActorType,
     actor_id: uuid.UUID | None,
 ) -> RtoSplit | None:
-    """Split `amount` (already credited to the tenant's receipts): fees, rent, equity.
+    """Split `amount` (already credited to the payer's receipts): fees, rent, equity.
 
     Never commits. The caller must hold the agreement's row lock. Fees due by `as_of` are
     charged first, so this payment can cover them. Returns None when nothing could be applied
@@ -689,6 +772,7 @@ def split_credit(
         fee=parts.fee,
         effective_at=as_of,
         journal_entry_id=entry.id,
+        payer_user_id=payer_user_id,
         actor_type=actor_type,
         actor_id=actor_id,
     )
@@ -705,6 +789,7 @@ def split_credit(
         details={
             "split_id": str(record.id),
             "kind": kind,
+            "payer_user_id": str(payer_user_id),
             "payment_event_id": str(payment_event_id) if payment_event_id else None,
             "entry_no": entry.entry_no,
             "source_amount": amount,
@@ -731,7 +816,7 @@ def split_for_event(
     actor_type: ActorType,
     actor_id: uuid.UUID | None,
 ) -> RtoSplit | None:
-    """Split a payment just credited to `tenant_id`, if they have an active agreement."""
+    """Split a payment just credited to `tenant_id`, if they are a live co-buyer somewhere."""
     agreement = active_agreement_for_update(db, tenant_id)
     if agreement is None:
         return None
@@ -742,6 +827,7 @@ def split_for_event(
         amount=amount,
         as_of=as_of,
         receipts_account_id=receipts_account_id,
+        payer_user_id=tenant_id,
         payment_event_id=event_id,
         source_ref=f"split:{event_id}",
         description=f"Rent-to-own split of {provider_txn_id}",
@@ -763,19 +849,27 @@ def split_entry_nos(db: Session, event_ids: list[uuid.UUID]) -> dict[uuid.UUID, 
 
 
 def apply_unapplied(
-    db: Session, *, agreement_id: uuid.UUID, actor_type: ActorType, actor_id: uuid.UUID | None
+    db: Session,
+    *,
+    agreement_id: uuid.UUID,
+    actor_type: ActorType,
+    actor_id: uuid.UUID | None,
+    user_id: uuid.UUID | None = None,
 ) -> RtoSplit:
-    """Apply the tenant's whole unapplied credit (receipts balance), rent first, and commit.
+    """Apply a co-buyer's whole unapplied credit (receipts balance), rent first, and commit.
 
-    Raises AgreementNotFoundError, AgreementInactiveError, NoUnappliedCreditError or
-    NothingToApplyError.
+    `user_id` defaults to the lead. Raises AgreementNotFoundError, AgreementInactiveError,
+    NotCoBuyerError, NoUnappliedCreditError or NothingToApplyError.
     """
     agreement = _agreement_for_update(db, agreement_id)
     if agreement is None:
         raise AgreementNotFoundError
     if not agreement.is_active:
         raise AgreementInactiveError
-    receipts = _receipts_account(db, agreement.tenant_user_id)
+    payer_id = agreement.tenant_user_id if user_id is None else user_id
+    if live_membership(db, payer_id, agreement.id) is None:
+        raise NotCoBuyerError
+    receipts = _receipts_account(db, payer_id)
     credit = _balance(db, receipts)
     if receipts is None or credit <= 0:
         raise NoUnappliedCreditError
@@ -794,6 +888,7 @@ def apply_unapplied(
         amount=credit,
         as_of=datetime.now(UTC),
         receipts_account_id=receipts.id,
+        payer_user_id=payer_id,
         payment_event_id=None,
         source_ref=f"apply:{agreement.id}:{n}",
         description=f"Rent-to-own: applied unapplied credit ({agreement.property_label})",
@@ -812,6 +907,7 @@ def apply_unapplied(
         entity_id=str(agreement.id),
         details={
             "split_id": str(record.id),
+            "payer_user_id": str(payer_id),
             "entry_no": view.entry_no,
             "source_amount": credit,
             "fee": view.fee,
@@ -879,14 +975,20 @@ def split_views(db: Session, agreement: RtoAgreement, splits: list[RtoSplit]) ->
 
 
 def split_history(
-    db: Session, agreement: RtoAgreement, limit: int = HISTORY_LIMIT
+    db: Session,
+    agreement: RtoAgreement,
+    limit: int = HISTORY_LIMIT,
+    payer_user_id: uuid.UUID | None = None,
 ) -> list[SplitView]:
+    """Newest first; only `payer_user_id`'s splits when given (a co-buyer's own view, R7)."""
+    query = select(RtoSplit).where(RtoSplit.agreement_id == agreement.id)
+    if payer_user_id is not None:
+        query = query.where(RtoSplit.payer_user_id == payer_user_id)
     splits = list(
         db.scalars(
-            select(RtoSplit)
-            .where(RtoSplit.agreement_id == agreement.id)
-            .order_by(RtoSplit.effective_at.desc(), RtoSplit.created_at.desc(), RtoSplit.id.desc())
-            .limit(limit)
+            query.order_by(
+                RtoSplit.effective_at.desc(), RtoSplit.created_at.desc(), RtoSplit.id.desc()
+            ).limit(limit)
         )
     )
     return split_views(db, agreement, splits)
@@ -896,14 +998,20 @@ def my_agreement(db: Session, user: User) -> RtoAgreement | None:
     return active_agreement(db, user.id)
 
 
+def is_member(agreement: RtoAgreement, user_id: uuid.UUID) -> bool:
+    """Whether `user_id` has any membership of the agreement, live or left."""
+    return any(m.user_id == user_id for m in agreement.co_buyers)
+
+
 def visible_agreement(db: Session, agreement_id: uuid.UUID, user: User) -> RtoAgreement | None:
-    """The agreement if `user` is an admin or one of its parties; None otherwise (404, not 403)."""
+    """The agreement for an admin, its landlord or any co-buyer (even one who left); else None."""
     agreement = get_agreement(db, agreement_id)
     if agreement is None:
         return None
-    if Role.PLATFORM_ADMIN.value in user.roles or user.id in (
-        agreement.tenant_user_id,
-        agreement.landlord_user_id,
+    if (
+        Role.PLATFORM_ADMIN.value in user.roles
+        or user.id == agreement.landlord_user_id
+        or is_member(agreement, user.id)
     ):
         return agreement
     return None
@@ -938,13 +1046,214 @@ def list_agreements(
 
 
 def last_agreement(db: Session, user: User) -> RtoAgreement | None:
-    """The caller's most recent agreement as tenant, active or ended."""
+    """The caller's most recent agreement through any membership, active or ended."""
     return db.scalars(
         select(RtoAgreement)
-        .where(RtoAgreement.tenant_user_id == user.id)
-        .order_by(RtoAgreement.is_active.desc(), RtoAgreement.created_at.desc())
+        .join(RtoCoBuyer, RtoCoBuyer.agreement_id == RtoAgreement.id)
+        .where(RtoCoBuyer.user_id == user.id)
+        .order_by(
+            RtoAgreement.is_active.desc(),
+            RtoCoBuyer.left_at.is_(None).desc(),
+            RtoCoBuyer.joined_at.desc(),
+        )
         .limit(1)
-    ).one_or_none()
+    ).first()
+
+
+def unapplied_credit_of(db: Session, user_id: uuid.UUID) -> int:
+    """A person's unapplied credit: the balance of their receipts account."""
+    return _balance(db, _receipts_account(db, user_id))
+
+
+# ---- co-buyers and the cap table (phase 006) -----------------------------------------------
+
+
+def contributions(db: Session, agreement: RtoAgreement) -> dict[uuid.UUID, int]:
+    """{payer: escrow credited by their non-reversed splits} in one grouped query (R2, R3)."""
+    reversal = select(JournalEntry.id).where(
+        JournalEntry.reverses_entry_id == RtoSplit.journal_entry_id
+    )
+    rows = db.execute(
+        select(RtoSplit.payer_user_id, func.sum(Posting.amount))
+        .join(
+            Posting,
+            (Posting.entry_id == RtoSplit.journal_entry_id)
+            & (Posting.account_id == agreement.escrow_account_id)
+            & (Posting.side == Side.CREDIT.value),
+        )
+        .where(RtoSplit.agreement_id == agreement.id, ~exists(reversal))
+        .group_by(RtoSplit.payer_user_id)
+    )
+    return {payer: int(total) for payer, total in rows}
+
+
+@dataclass(frozen=True, slots=True)
+class CapRow:
+    member: RtoCoBuyer
+    contributed: int
+    equity_share_pct: Decimal
+    property_pct: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class CapTable:
+    rows: list[CapRow]
+    unattributed: int
+    total_contributed: int  # = the escrow (at ending, for ended agreements)
+    total_property_pct: Decimal
+    shares_sum_below_100: bool
+
+    def contributed_by(self, user_id: uuid.UUID) -> int:
+        return sum(r.contributed for r in self.rows if r.member.user_id == user_id)
+
+
+def cap_table(db: Session, agreement: RtoAgreement) -> CapTable:
+    """One row per membership, by joined_at. Computed from the ledger, never stored (R3).
+
+    A removed membership shows 0; a person's contribution goes on their latest non-removed
+    row. Escrow not covered by any split (a manual adjusting entry) is `unattributed`. An ended
+    agreement's table is frozen at the ending: the settlement only debits escrow.
+    """
+    by_payer = contributions(db, agreement)
+    members = list(agreement.co_buyers)
+    holder: dict[uuid.UUID, RtoCoBuyer] = {}
+    for m in members:  # ordered by joined_at, so the latest non-removed row wins
+        if m.left_reason != "removed":
+            holder[m.user_id] = m
+    amounts = [by_payer.get(m.user_id, 0) if holder.get(m.user_id) is m else 0 for m in members]
+    attributed = sum(amounts)
+    ending = agreement.ending
+    escrow = ending.escrow_balance if ending is not None else equity_of(db, agreement)
+    rows = [
+        CapRow(
+            member=m,
+            contributed=amount,
+            equity_share_pct=rules.share_pct(amount, attributed),
+            property_pct=rules.ownership_pct(amount, agreement.purchase_price),
+        )
+        for m, amount in zip(members, amounts, strict=True)
+    ]
+    shares = sum((r.equity_share_pct for r in rows), Decimal("0.00"))
+    return CapTable(
+        rows=rows,
+        unattributed=escrow - attributed,
+        total_contributed=escrow,
+        total_property_pct=rules.ownership_pct(escrow, agreement.purchase_price),
+        shares_sum_below_100=attributed > 0 and shares < Decimal("100.00"),
+    )
+
+
+def add_co_buyer(
+    db: Session,
+    *,
+    agreement_id: uuid.UUID,
+    user: User,
+    actor_type: ActorType,
+    actor_id: uuid.UUID | None,
+) -> RtoAgreement:
+    """Add `user` as a co-buyer of an active agreement, under its row lock, and commit (R8, R9).
+
+    Raises AgreementNotFoundError, AgreementInactiveError, SamePartyError (the landlord),
+    NotATenantError, AlreadyCoBuyerError or CoBuyerLimitError.
+    """
+    agreement = _agreement_for_update(db, agreement_id)
+    if agreement is None:
+        raise AgreementNotFoundError
+    if not agreement.is_active:
+        raise AgreementInactiveError
+    if user.id == agreement.landlord_user_id:
+        raise SamePartyError
+    if Role.TENANT.value not in user.roles:
+        raise NotATenantError
+    if live_membership(db, user.id) is not None:
+        raise AlreadyCoBuyerError
+    count = live_co_buyer_count(db, agreement.id)
+    if count >= rules.MAX_CO_BUYERS:
+        raise CoBuyerLimitError
+    try:
+        with db.begin_nested():
+            db.add(
+                RtoCoBuyer(
+                    agreement_id=agreement.id,
+                    user_id=user.id,
+                    is_lead=False,
+                    added_by_type=actor_type,
+                    added_by_id=actor_id,
+                )
+            )
+            db.flush()
+    except IntegrityError:  # lost a race on uq_rto_co_buyers_live_user
+        raise AlreadyCoBuyerError from None
+    record_audit(
+        db,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        action="rto.co_buyer_added",
+        entity_type="rto_agreement",
+        entity_id=str(agreement.id),
+        details={
+            "agreement_id": str(agreement.id),
+            "user_id": str(user.id),
+            "is_lead": False,
+            "co_buyer_count": count + 1,
+        },
+    )
+    db.commit()
+    db.expire(agreement, ["co_buyers"])
+    return agreement
+
+
+def remove_co_buyer(
+    db: Session,
+    *,
+    agreement_id: uuid.UUID,
+    user_id: uuid.UUID,
+    reason: str,
+    actor_type: ActorType,
+    actor_id: uuid.UUID | None,
+) -> RtoAgreement:
+    """Remove a live, non-lead co-buyer who has contributed nothing, and commit (R8).
+
+    Raises InvalidTerms (reason), AgreementNotFoundError, AgreementInactiveError,
+    NotCoBuyerError, LeadRemovalError or ContributedError.
+    """
+    reason = rules.validate_reason(reason)
+    agreement = _agreement_for_update(db, agreement_id)
+    if agreement is None:
+        raise AgreementNotFoundError
+    if not agreement.is_active:
+        raise AgreementInactiveError
+    member = live_membership(db, user_id, agreement.id)
+    if member is None:
+        raise NotCoBuyerError
+    if member.is_lead:
+        raise LeadRemovalError
+    db.expire(agreement, ["co_buyers"])
+    if cap_table(db, agreement).contributed_by(user_id) > 0:
+        raise ContributedError
+    member.left_at = datetime.now(UTC)
+    member.left_reason = "removed"
+    member.removed_by_type = actor_type
+    member.removed_by_id = actor_id
+    member.remove_reason = reason
+    db.flush()
+    record_audit(
+        db,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        action="rto.co_buyer_removed",
+        entity_type="rto_agreement",
+        entity_id=str(agreement.id),
+        details={
+            "agreement_id": str(agreement.id),
+            "user_id": str(user_id),
+            "reason": reason,
+            "co_buyer_count": live_co_buyer_count(db, agreement.id),
+        },
+    )
+    db.commit()
+    db.expire(agreement, ["co_buyers"])
+    return agreement
 
 
 # ---- ending an agreement in default --------------------------------------------------------
@@ -963,8 +1272,9 @@ def end_agreement(
     """Convert or forfeit an agreement in default, settling its escrow, and commit (R6).
 
     Arrears and fees go to the landlord's rent payable up to the escrow balance; the rest
-    goes back to the tenant's receipts as unapplied credit. Raises InvalidTerms,
-    AgreementNotFoundError, AgreementEndedError or NotInDefaultError.
+    goes back to the co-buyers' receipts as unapplied credit, in proportion to their
+    contributions (largest remainder, 006 R5), in the same entry. Every live membership ends.
+    Raises InvalidTerms, AgreementNotFoundError, AgreementEndedError or NotInDefaultError.
     """
     from app.services.payments import ensure_receipts_account  # avoid an import cycle
 
@@ -986,16 +1296,24 @@ def end_agreement(
     owed = figures.rent_owed_now + figures.fees_owed
     to_landlord = min(escrow, owed)
     to_tenant = escrow - to_landlord
+
+    db.expire(agreement, ["co_buyers"])
+    live = [r for r in cap_table(db, agreement).rows if r.member.left_at is None]
+    shares = rules.largest_remainder(
+        to_tenant,
+        [r.contributed for r in live],
+        [0 if r.member.is_lead else i + 1 for i, r in enumerate(live)],
+    )
+    returns = [(r.member.user, amount) for r, amount in zip(live, shares, strict=True) if amount]
+
     entry = None
     if escrow > 0:
         lines = [Line(agreement.escrow_account_id, Side.DEBIT, escrow)]
         if to_landlord:
             lines.append(Line(agreement.rent_payable_account_id, Side.CREDIT, to_landlord))
-        if to_tenant:
-            receipts = ensure_receipts_account(
-                db, agreement.tenant, actor_type=actor_type, actor_id=actor_id
-            )
-            lines.append(Line(receipts.id, Side.CREDIT, to_tenant))
+        for user, amount in returns:
+            receipts = ensure_receipts_account(db, user, actor_type=actor_type, actor_id=actor_id)
+            lines.append(Line(receipts.id, Side.CREDIT, amount))
         entry, _ = ledger_service.post_entry(
             db,
             lines=lines,
@@ -1023,6 +1341,12 @@ def end_agreement(
     db.add(ending)
     agreement.is_active = False
     db.flush()
+    for user, amount in returns:
+        db.add(RtoEndingReturn(ending_id=ending.id, user_id=user.id, amount=amount))
+    for r in live:
+        r.member.left_at = ending.created_at
+        r.member.left_reason = "ended"
+    db.flush()
     record_audit(
         db,
         actor_type=actor_type,
@@ -1040,8 +1364,11 @@ def end_agreement(
             "to_tenant": to_tenant,
             "shortfall": owed - to_landlord,
             "entry_no": entry.entry_no if entry else None,
+            "returns": [{"user_id": str(u.id), "amount": a} for u, a in returns],
         },
     )
     db.commit()
+    db.expire(agreement, ["co_buyers"])
     db.refresh(agreement)
+    db.refresh(ending)
     return ending

@@ -1,11 +1,13 @@
-// Shapes of the /rto API (specs/004-rto-split-vesting and 005-missed-payment-rules contracts).
+// Shapes of the /rto API (contracts of specs 004 rto-split-vesting, 005 missed-payment-rules and
+// 006 co-buying-cap-table).
 // Kept free of server-only imports so client components can use the types.
 import type { Money } from "./money";
 
 /** Names only: the API never returns another party's phone number. */
 export type Party = { user_id: string; name: string };
 
-export type AgreementStatus = "current" | "late" | "in_default" | "converted" | "forfeited";
+export type AgreementStatus =
+  "current" | "late" | "in_default" | "converted" | "forfeited";
 export type Outcome = "converted" | "forfeited";
 
 export const STATUS_LABELS: Record<AgreementStatus, string> = {
@@ -15,6 +17,9 @@ export const STATUS_LABELS: Record<AgreementStatus, string> = {
   converted: "Converted",
   forfeited: "Forfeited",
 };
+
+/** One co-buyer's share of the escrow returned at an ending (phase 006). */
+export type EndingReturn = { user_id: string; name: string; amount: Money };
 
 export type Ending = {
   outcome: Outcome;
@@ -28,6 +33,38 @@ export type Ending = {
   to_tenant: Money;
   shortfall: Money;
   entry_no: number | null;
+  /** Admins see every return, a co-buyer only their own, landlords none. */
+  returns: EndingReturn[];
+};
+
+export type LeftReason = "removed" | "ended";
+
+export type CoBuyer = {
+  user_id: string;
+  name: string;
+  is_lead: boolean;
+  joined_at: string;
+  left_at: string | null;
+  left_reason: LeftReason | null;
+  unapplied_credit: Money | null; // admins only
+};
+
+export type CapTableRow = {
+  user_id: string;
+  name: string;
+  is_lead: boolean;
+  left_reason: LeftReason | null;
+  contributed: Money;
+  equity_share_pct: string; // two decimals, rounded down
+  property_pct: string; // two decimals, rounded down
+};
+
+export type CapTable = {
+  rows: CapTableRow[]; // ordered by joined_at
+  unattributed: Money | null; // only when escrow ≠ Σ contributed (a manual adjustment)
+  total_contributed: Money;
+  total_property_pct: string;
+  shares_sum_below_100: boolean; // show the rounding note
 };
 
 export type LateFee = {
@@ -79,6 +116,7 @@ export type AgreementSummary = {
   paid_to_landlord: Money; // rent + fees from splits, plus the settlement's landlord part
   overdue_amount: Money; // unpaid rent of late months plus fees owed; 0 when not late
   ending: Ending | null;
+  co_buyer_count: number;
 };
 
 export type Split = {
@@ -95,11 +133,14 @@ export type Split = {
   equity: Money;
   unapplied: Money;
   reversed: boolean;
+  payer?: Party; // the co-buyer whose payment or credit was split
 };
 
 export type AgreementDetail = AgreementSummary & {
   splits: Split[];
   late_fees: LateFee[];
+  co_buyers: CoBuyer[];
+  cap_table: CapTable;
 };
 
 export type AgreementPage = {
@@ -109,7 +150,12 @@ export type AgreementPage = {
   offset: number;
 };
 
-export type LandlordAgreements = { items: AgreementSummary[] };
+export type LandlordAgreement = AgreementSummary & {
+  co_buyers: CoBuyer[];
+  cap_table: CapTable;
+};
+
+export type LandlordAgreements = { items: LandlordAgreement[] };
 
 const dateFormatter = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC", // a calendar date, not an instant: never shift it

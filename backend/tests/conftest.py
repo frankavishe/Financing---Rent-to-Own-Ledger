@@ -6,6 +6,7 @@ inside an outer transaction that is rolled back at teardown instead of truncatin
 """
 
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -254,3 +255,46 @@ def trial_balance_ok(db: Session) -> bool:
 
     _, debits, credits = ledger_service.trial_balance(db)
     return debits == credits
+
+
+# ---- co-buying helpers (Phase 006) ---------------------------------------------------------
+
+
+def make_co_buyer(db: Session, agreement, phone: str, name: str = "Juma Ali"):
+    """Create a tenant and add them to `agreement` as a co-buyer, as an operator."""
+    from app.services import rto as rto_service
+
+    person = make_tenant(db, phone, name)
+    rto_service.add_co_buyer(
+        db, agreement_id=agreement.id, user=person, actor_type="operator", actor_id=None
+    )
+    return person
+
+
+@contextmanager
+def scratch_database(revision: str = "head") -> Iterator[tuple[Engine, Config]]:
+    """A throwaway database migrated to `revision`, for tests that need real commits."""
+    import uuid
+
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+
+    url = make_url(get_settings().test_database_url)
+    name = f"rto_scratch_{uuid.uuid4().hex[:10]}"
+    admin_engine = create_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    with admin_engine.connect() as conn:
+        conn.execute(text(f'CREATE DATABASE "{name}"'))
+    scratch_url = url.set(database=name)
+    cfg = Config(str(BACKEND_DIR / "alembic.ini"))
+    cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
+    cfg.attributes["dburl"] = scratch_url.render_as_string(hide_password=False)
+    cfg.attributes["configure_logger"] = False
+    command.upgrade(cfg, revision)
+    eng = create_engine(scratch_url)
+    try:
+        yield eng, cfg
+    finally:
+        eng.dispose()
+        with admin_engine.connect() as conn:
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+        admin_engine.dispose()

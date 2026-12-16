@@ -79,14 +79,65 @@ export async function applyCreditAction(
 ): Promise<AgreementFormState> {
   const token = await requireToken();
   const id = str(formData, "agreement_id");
+  const userId = str(formData, "user_id"); // empty: the lead's credit, as in 004
   try {
-    const split = await apiFetch<Split>(`/rto/agreements/${encodeURIComponent(id)}/apply-credit`, {
-      method: "POST",
-      token,
-    });
+    const split = await apiFetch<Split>(
+      `/rto/agreements/${encodeURIComponent(id)}/apply-credit`,
+      {
+        method: "POST",
+        token,
+        ...(userId ? { body: { user_id: userId } } : {}),
+      },
+    );
+    refresh();
+    const whose = split.payer ? ` of ${split.payer.name}` : "";
+    return {
+      success: `Applied ${formatTzs(split.source_amount)}${whose}: rent ${formatTzs(split.rent)}, equity ${formatTzs(split.equity)} · entry #${split.entry_no}`,
+    };
+  } catch (err) {
+    return { error: errorMessage(err) };
+  }
+}
+
+export async function addCoBuyerAction(
+  _prev: AgreementFormState,
+  formData: FormData,
+): Promise<AgreementFormState> {
+  const token = await requireToken();
+  const id = str(formData, "agreement_id");
+  const phone = str(formData, "phone");
+  if (!phone) return { error: "Enter the co-buyer's phone number" };
+  try {
+    const agreement = await apiFetch<AgreementDetail>(
+      `/rto/agreements/${encodeURIComponent(id)}/co-buyers`,
+      { method: "POST", token, body: { phone } },
+    );
+    refresh();
+    const added = agreement.co_buyers.at(-1);
+    // Names only: the confirmation never repeats the phone number.
+    return {
+      success: `Added ${added?.name ?? "the co-buyer"}; ${agreement.co_buyer_count} co-buyers now`,
+    };
+  } catch (err) {
+    return { error: errorMessage(err), fields: { phone } };
+  }
+}
+
+export async function removeCoBuyerAction(
+  _prev: AgreementFormState,
+  formData: FormData,
+): Promise<AgreementFormState> {
+  const token = await requireToken();
+  const id = str(formData, "agreement_id");
+  const userId = str(formData, "user_id");
+  try {
+    const agreement = await apiFetch<AgreementDetail>(
+      `/rto/agreements/${encodeURIComponent(id)}/co-buyers/${encodeURIComponent(userId)}/remove`,
+      { method: "POST", token, body: { reason: str(formData, "reason") } },
+    );
     refresh();
     return {
-      success: `Applied ${formatTzs(split.source_amount)}: rent ${formatTzs(split.rent)}, equity ${formatTzs(split.equity)} · entry #${split.entry_no}`,
+      success: `Co-buyer removed; ${agreement.co_buyer_count} co-buyers now`,
     };
   } catch (err) {
     return { error: errorMessage(err) };
@@ -116,7 +167,7 @@ export async function endAgreementAction(
     const e = agreement.ending;
     return {
       success: e
-        ? `Agreement ${e.outcome}: ${formatTzs(e.to_landlord)} to the landlord, ${formatTzs(e.to_tenant)} back to the tenant${e.entry_no ? ` · entry #${e.entry_no}` : ""}`
+        ? `Agreement ${e.outcome}: ${formatTzs(e.to_landlord)} to the landlord, ${formatTzs(e.to_tenant)} back to the co-buyers${e.entry_no ? ` · entry #${e.entry_no}` : ""}`
         : "Agreement ended",
     };
   } catch (err) {

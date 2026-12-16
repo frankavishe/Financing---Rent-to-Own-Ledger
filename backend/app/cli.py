@@ -27,6 +27,11 @@ Rent-to-own (Phase 004):
 Missed-payment rules (Phase 005):
     uv run python -m app.cli assess-late   # charge due late fees; safe to run daily
 
+Co-buying (Phase 006):
+    uv run python -m app.cli add-co-buyer --agreement <uuid> --phone 0713000444
+    uv run python -m app.cli remove-co-buyer --agreement <uuid> --user <uuid> \
+        --reason "Added by mistake"
+
 When --password is omitted the password is prompted for (not echoed).
 Output never includes phone numbers or passwords.
 """
@@ -35,6 +40,7 @@ import argparse
 import getpass
 import re
 import sys
+import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
 
@@ -42,6 +48,7 @@ from sqlalchemy.orm import Session
 
 from app.adapters.payments import get_mock_provider
 from app.core.config import get_settings
+from app.domain import rto as rto_rules
 from app.domain.ledger import MAX_AMOUNT, AccountType, Line, Side
 from app.domain.phone import normalize_tz_phone
 from app.domain.roles import ALL_ROLES
@@ -111,6 +118,15 @@ def _build_parser() -> argparse.ArgumentParser:
     agreement.add_argument("--default-after", default="3", help="Late months to default, 1-12")
 
     sub.add_parser("assess-late", help="Charge due late fees on all active agreements")
+
+    add = sub.add_parser("add-co-buyer", help="Add a co-buyer to an active agreement")
+    add.add_argument("--agreement", required=True, help="Agreement id (uuid)")
+    add.add_argument("--phone", required=True, help="The co-buyer's phone number")
+
+    remove = sub.add_parser("remove-co-buyer", help="Remove a co-buyer who has not contributed")
+    remove.add_argument("--agreement", required=True, help="Agreement id (uuid)")
+    remove.add_argument("--user", required=True, help="The co-buyer's user id (uuid)")
+    remove.add_argument("--reason", required=True, help="Why, 3-500 characters")
     return parser
 
 
@@ -287,6 +303,57 @@ def _rto_command(db: Session, args: argparse.Namespace) -> int:
     return 0
 
 
+def _uuid(raw: str, label: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(raw.strip())
+    except ValueError:
+        raise _UsageError(f"{label} must be a uuid") from None
+
+
+# Refusals carry the API's messages (contracts/api.md); none of them names a phone number.
+_CO_BUYER_ERRORS: dict[type[Exception], str] = {
+    rto_service.AgreementNotFoundError: "Agreement not found",
+    rto_service.AgreementInactiveError: "Agreement is not active",
+    rto_service.SamePartyError: "The landlord cannot be a co-buyer",
+    rto_service.NotATenantError: "Co-buyer must have the tenant role",
+    rto_service.AlreadyCoBuyerError: "Already a co-buyer on an active agreement",
+    rto_service.CoBuyerLimitError: (
+        f"An agreement can have at most {rto_rules.MAX_CO_BUYERS} co-buyers"
+    ),
+    rto_service.NotCoBuyerError: "Not a co-buyer of this agreement",
+    rto_service.LeadRemovalError: "The lead co-buyer cannot be removed",
+    rto_service.ContributedError: "Co-buyer has contributed equity",
+}
+
+
+def _co_buyer_command(db: Session, args: argparse.Namespace) -> int:
+    agreement_id = _uuid(args.agreement, "agreement")
+    try:
+        if args.command == "add-co-buyer":
+            person = user_service.get_by_phone(db, normalize_tz_phone(args.phone))
+            if person is None:
+                raise _UsageError("No user with that phone")
+            rto_service.add_co_buyer(
+                db, agreement_id=agreement_id, user=person, actor_type="operator", actor_id=None
+            )
+            verb = "added"
+        else:
+            rto_service.remove_co_buyer(
+                db,
+                agreement_id=agreement_id,
+                user_id=_uuid(args.user, "user"),
+                reason=args.reason,
+                actor_type="operator",
+                actor_id=None,
+            )
+            verb = "removed"
+    except tuple(_CO_BUYER_ERRORS) as exc:
+        return _fail(_CO_BUYER_ERRORS[type(exc)])
+    count = rto_service.live_co_buyer_count(db, agreement_id)
+    print(f"{verb} co-buyer; agreement {agreement_id} now has {count} co-buyers")
+    return 0
+
+
 def _fail(message: str) -> int:
     print(f"error: {message}", file=sys.stderr)
     return 1
@@ -310,6 +377,8 @@ def main(argv: Sequence[str] | None = None, session_factory: SessionFactory | No
             return _rto_command(db, args)
         if args.command == "assess-late":
             return _assess_late_command(db)
+        if args.command in ("add-co-buyer", "remove-co-buyer"):
+            return _co_buyer_command(db, args)
         if args.command == "create-user":
             name = args.name.strip()
             if not 2 <= len(name) <= 120:

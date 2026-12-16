@@ -39,6 +39,7 @@ function agreement(over: Partial<AgreementSummary> = {}): AgreementSummary {
     paid_to_landlord: tzs(200_000),
     overdue_amount: tzs(0),
     ending: null,
+    co_buyer_count: 1,
     ...over,
   };
 }
@@ -69,11 +70,15 @@ describe("OwnershipCard", () => {
     expect(
       screen.getByRole("progressbar", { name: "Ownership" }).firstElementChild,
     ).toHaveStyle({ width: "100%" });
-    expect(screen.getByText("Remaining to own").nextElementSibling).toHaveTextContent("TZS 0");
+    expect(
+      screen.getByText("Remaining to own").nextElementSibling,
+    ).toHaveTextContent("TZS 0");
   });
 
   it("highlights rent that is still owed", () => {
-    render(<OwnershipCard agreement={agreement({ rent_owed_now: tzs(50_000) })} />);
+    render(
+      <OwnershipCard agreement={agreement({ rent_owed_now: tzs(50_000) })} />,
+    );
     expect(screen.getByText("TZS 50,000")).toHaveClass("text-amber-800");
   });
 
@@ -81,8 +86,12 @@ describe("OwnershipCard", () => {
     render(<OwnershipCard agreement={agreement()} />);
     expect(screen.getByLabelText("Status: Current")).toBeInTheDocument();
     const lateness = screen.getByTestId("lateness");
-    expect(lateness).toHaveTextContent("All rent is paid within its grace period.");
-    expect(lateness).toHaveTextContent("Next rent due 05 Feb 2027; pay by 12 Feb 2027");
+    expect(lateness).toHaveTextContent(
+      "All rent is paid within its grace period.",
+    );
+    expect(lateness).toHaveTextContent(
+      "Next rent due 05 Feb 2027; pay by 12 Feb 2027",
+    );
     expect(lateness).toHaveTextContent("5.00% late fee");
   });
 
@@ -107,10 +116,16 @@ describe("OwnershipCard", () => {
       "Late: 1 month unpaid past the grace period, 4 days late.",
     );
     expect(lateness).toHaveTextContent("Overdue now: TZS 207,500");
-    expect(lateness).toHaveTextContent("Next rent due 05 Feb 2027; pay by 12 Feb 2027");
+    expect(lateness).toHaveTextContent(
+      "Next rent due 05 Feb 2027; pay by 12 Feb 2027",
+    );
     expect(lateness).not.toHaveTextContent("12 Jan 2027");
-    expect(screen.getByText("Late fees owed").nextElementSibling).toHaveTextContent("TZS 7,500");
-    expect(screen.getByText("Late fees owed").nextElementSibling).toHaveClass("text-amber-800");
+    expect(
+      screen.getByText("Late fees owed").nextElementSibling,
+    ).toHaveTextContent("TZS 7,500");
+    expect(screen.getByText("Late fees owed").nextElementSibling).toHaveClass(
+      "text-amber-800",
+    );
   });
 
   it("shows the outcome and the credit returned for a forfeited agreement", () => {
@@ -134,21 +149,60 @@ describe("OwnershipCard", () => {
             to_tenant: tzs(1_370_000),
             shortfall: tzs(0),
             entry_no: 42,
+            returns: [],
           },
         })}
       />,
     );
     expect(screen.getByLabelText("Status: Forfeited")).toBeInTheDocument();
     expect(screen.queryByTestId("lateness")).not.toBeInTheDocument();
-    expect(screen.getByText(/This agreement was forfeited/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/This agreement was forfeited/),
+    ).toBeInTheDocument();
     expect(screen.getByText("Reason: Tenant moved out")).toBeInTheDocument();
     expect(
       screen.getByText("Returned to tenant as credit").nextElementSibling,
     ).toHaveTextContent("TZS 1,370,000");
-    expect(screen.queryByText("Shortfall (not collected)")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Shortfall (not collected)"),
+    ).not.toBeInTheDocument();
     // The settlement counts as money paid to the landlord, not as zero.
     expect(
       screen.getByText("Paid to landlord (rent + fees)").nextElementSibling,
     ).toHaveTextContent("TZS 630,000");
+  });
+
+  it("shows a co-buyer their own share of the return", () => {
+    const ending = {
+      outcome: "forfeited" as const,
+      reason: "Co-buyers moved out",
+      ended_at: "2027-05-20T09:00:00Z",
+      ended_by: null,
+      escrow_balance: tzs(2_000_000),
+      rent_owed: tzs(600_000),
+      fees_owed: tzs(30_000),
+      to_landlord: tzs(630_000),
+      to_tenant: tzs(1_370_000),
+      shortfall: tzs(0),
+      entry_no: 42,
+      returns: [{ user_id: "u2", name: "Juma Ali", amount: tzs(342_500) }],
+    };
+    render(
+      <OwnershipCard
+        ownReturn
+        agreement={agreement({
+          status: "forfeited",
+          is_active: false,
+          co_buyer_count: 2,
+          ending,
+        })}
+      />,
+    );
+    expect(
+      screen.getByText("Returned to co-buyers as credit").nextElementSibling,
+    ).toHaveTextContent("TZS 1,370,000");
+    expect(
+      screen.getByText("Your share, returned as credit").nextElementSibling,
+    ).toHaveTextContent("TZS 342,500");
   });
 });

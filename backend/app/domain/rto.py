@@ -77,16 +77,64 @@ def split(amount: int, rent_owed: int, equity_room: int, fee_owed: int = 0) -> S
     return SplitParts(rent=rent, equity=equity, unapplied=amount - fee - rent - equity, fee=fee)
 
 
+def _floor_pct(part: int, whole: int) -> Decimal:
+    """part / whole * 100, rounded DOWN to 0.01 and capped at 100.00; 0.00 when part <= 0."""
+    if part <= 0:
+        return Decimal("0.00")
+    with localcontext() as ctx:
+        ctx.prec = 40
+        pct = (Decimal(part) * 100 / Decimal(whole)).quantize(_CENT, rounding=ROUND_DOWN)
+    return min(pct, _HUNDRED)
+
+
 def ownership_pct(equity: int, price: int) -> Decimal:
     """equity / price * 100, rounded DOWN to 0.01 and capped at 100.00 (never overstated)."""
     if price <= 0:
         raise ValueError("price must be positive")
-    if equity <= 0:
+    return _floor_pct(equity, price)
+
+
+# ---- co-buying (phase 006) -----------------------------------------------------------------
+
+MAX_CO_BUYERS = 10
+
+
+def share_pct(part: int, whole: int) -> Decimal:
+    """A co-buyer's share of the equity: rounded down to 0.01; 0.00 when nothing is in (R4)."""
+    if whole <= 0:
         return Decimal("0.00")
-    with localcontext() as ctx:
-        ctx.prec = 40
-        pct = (Decimal(equity) * 100 / Decimal(price)).quantize(_CENT, rounding=ROUND_DOWN)
-    return min(pct, _HUNDRED)
+    return _floor_pct(part, whole)
+
+
+def largest_remainder(total: int, weights: list[int], order: list[int]) -> list[int]:
+    """Split `total` shillings in proportion to `weights`, exactly (research R5).
+
+    Each part is total * w // sum(w); the leftover shillings go one each to the largest
+    fractional remainders, ties to the lowest `order`. Zero weights get 0. When every weight is
+    0, everything goes to the lowest `order` (the lead). Negative input raises ValueError.
+    """
+    if total < 0 or any(w < 0 for w in weights):
+        raise ValueError("total and weights cannot be negative")
+    if len(weights) != len(order):
+        raise ValueError("weights and order must have the same length")
+    if not weights:
+        if total:
+            raise ValueError("nobody to give the total to")
+        return []
+    whole = sum(weights)
+    if whole == 0:
+        parts = [0] * len(weights)
+        parts[min(range(len(weights)), key=lambda i: order[i])] = total
+        return parts
+    parts = [total * w // whole for w in weights]
+    left = total - sum(parts)
+    by_remainder = sorted(
+        (i for i in range(len(weights)) if weights[i] > 0),
+        key=lambda i: (-(total * weights[i] % whole), order[i]),
+    )
+    for i in by_remainder[:left]:
+        parts[i] += 1
+    return parts
 
 
 # ---- missed-payment rules (phase 005) ------------------------------------------------------
