@@ -175,6 +175,9 @@ refuses if any Chama control number exists, the same posture as earlier phases.
 
 Invariant (tests): pool balance = Σ deposits − total disbursed.
 
+At execution, `_execute` re-checks that the pool covers the amount. This also guards against a
+manual ledger adjustment that lowered a pool's balance.
+
 ## Audit actions
 
 Actions: `chama.created`, `chama.quorum_changed`, `chama.admin_added`, `chama.admin_removed`,
@@ -185,4 +188,5 @@ Actions: `chama.created`, `chama.quorum_changed`, `chama.admin_added`, `chama.ad
 `payees.revoked`.
 
 Details carry ids, amounts, entry numbers, counts and reasons. They never carry phone numbers,
-destinations or codes.
+destinations or codes. `chama.quorum_changed` records `{from, to}`, and admin and member changes
+record the resulting counts (constitution III: before/after).

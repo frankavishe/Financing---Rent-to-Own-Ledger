@@ -54,7 +54,8 @@ Create these users with `create-user` (see the data model and contract for the s
    - Baraka requests 8,000,000 to the seller. Available should become 2,000,000, with the pool
      still 10,000,000.
    - Baraka's "Approve" should be refused with "You created this request…".
-   - Rehema asks for a code. It appears in `chama sms-outbox` (dev only). A wrong code should
+   - Rehema asks for a code. It appears in the dev SMS box on the page (or
+     `GET /chama/dev/sms-outbox`). A wrong code should
      report attempts left. The right code records 1 of 2 approvals.
    - Juma approves with his code. The request should become `executed`, with one entry (Dr pool
      / Cr payee payable), a pool of 2,000,000, and the seller's payable at 8,000,000.
@@ -65,8 +66,8 @@ Create these users with `create-user` (see the data model and contract for the s
    - In the 2-of-3 Chama, a request rejected by Rehema with a reason should become `rejected`
      immediately.
    - The requester cancels another request.
-   - A third request, back-dated in the test database (integration test) or left for 7 days,
-     should show `expired`.
+   - A third request left for 7 days should show `expired`. The integration test covers this by
+     passing a later `now` to the service.
    - `chama expire-requests` persists the expiry.
    - In all three cases the available balance comes back.
 8. **Revocation (FR-018).** Create a pending request to a payee, then revoke the payee. The
@@ -76,7 +77,7 @@ Create these users with `create-user` (see the data model and contract for the s
      own deposits only, and all requests with approval counts. There should be no member list.
    - Baraka should see the member totals.
    - A tenant should get 404.
-   - Search the network responses, audit details and CLI output (except `sms-outbox`) for the
+   - Search the network responses, audit details and CLI output for the
      phone numbers, the payee destination and the codes. There should be no matches.
 10. **Ledger check (SC-004).** The trial balance should still balance. The pool account balance
     should equal Σ deposits − Σ executed (10,000,000 + allocation − 8,000,000).

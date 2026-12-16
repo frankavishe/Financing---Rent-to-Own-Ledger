@@ -112,7 +112,7 @@ notification changes nothing.
 
 The group agrees to pay the land seller a TZS 8,000,000 deposit. Chama admin Baraka creates a
 disbursement request for 8,000,000 to the verified seller "Mzee Salum Land Sales", purpose "Deposit
-on 20 acres, Kibaha". Each of the other admins receives a 6-digit one-time code by SMS (mocked). Admin Rehema
+on 20 acres, Kibaha". Each of the other admins asks for a 6-digit one-time code, sent by SMS (mocked). Admin Rehema
 approves, confirming with her code. Admin Juma approves with his. With 2-of-3 approvals the quorum
 is reached: the pool pays out 8,000,000 to the seller in one balanced ledger entry, and the request
 is marked executed.
@@ -245,7 +245,7 @@ history. Confirm admins see every member's total.
 
 - A member is removed from the Chama: their past contributions stay in the pool and remain credited
   to them. Their control number is deactivated, so later payments with it go to suspense.
-- An admin who leaves (or loses the chama_admin role) no longer counts toward approvals. Approvals
+- An admin who is removed from the Chama no longer counts toward approvals. Approvals
   they already gave on a pending request no longer count, and the request is re-evaluated against
   the quorum. If the remaining admins other than the requester can no longer reach the quorum, the
   request is cancelled and its reserve released. If the requester leaves, their pending requests
@@ -288,7 +288,7 @@ history. Confirm admins see every member's total.
 - **FR-007**: Processing MUST be idempotent on the provider's transaction reference. Notifications
   with invalid signatures MUST be refused.
 - **FR-008**: Notifications referencing no active control number MUST go to the existing suspense
-  account. Operators MUST be able to allocate them to a member of a Chama, which moves the amount
+  account. Operators (platform admins in the app, or the operator CLI) MUST be able to allocate them to a member of a Chama, which moves the amount
   into that Chama's pool as that member's contribution.
 
 **Payee registry**
@@ -304,8 +304,8 @@ history. Confirm admins see every member's total.
   greater than zero, a verified payee and a purpose (required text).
 - **FR-012**: A request's amount MUST NOT exceed the Chama's available balance, defined as the pool
   balance minus the amounts of all pending requests. Pending requests reserve their amount.
-- **FR-013**: The system MUST issue each Chama admin other than the requester a 6-digit one-time code per request through the
-  (mocked) SMS channel. A code is valid for 5 minutes, works only for that admin and that request,
+- **FR-013**: The system MUST issue each Chama admin other than the requester a 6-digit one-time code per request on demand (when the admin
+  chooses to approve or reject), through the (mocked) SMS channel. A code is valid for 5 minutes, works only for that admin and that request,
   is spent after one successful use, and locks after 5 wrong attempts. Codes MUST never appear in
   logs; in development the mock SMS outbox shows them.
 - **FR-014**: An admin of the Chama MUST be able to approve or reject a pending request by entering a
@@ -337,7 +337,7 @@ history. Confirm admins see every member's total.
   Phone numbers and codes MUST never appear in the audit log.
 - **FR-023**: All derived figures (pool balance, member contributions, total disbursed) MUST be
   computable from the ledger.
-- **FR-024**: Operators MUST have commands to create a Chama, add a payee, simulate a deposit and list
+- **FR-024**: Operators MUST have command-line commands to create a Chama, add a payee, simulate a deposit and list
   requests, consistent with earlier phases.
 
 ### Key Entities
@@ -393,3 +393,5 @@ history. Confirm admins see every member's total.
 - Deposit intake reuses the signed mocked notifications, idempotency and suspense of phase 003.
 - Removing a member does not refund their contribution in this phase. Refunds and exits are deferred.
 - Money is whole TZS, and times are stored in UTC and shown in Africa/Dar_es_Salaam time.
+- Revoking a user's global role does not exist yet. A Chama admin's status changes only through
+  removal from the Chama.

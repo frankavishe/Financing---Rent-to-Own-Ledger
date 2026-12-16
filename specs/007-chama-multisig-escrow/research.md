@@ -108,10 +108,11 @@ the existing ledger, payments intake and RTO patterns.
 ## R7 — One-time codes and the SMS adapter
 
 - **Decision**:
-  - `app/adapters/sms/base.py` defines `SmsSender.send(user, message)`. `MockSmsSender` appends
-    to an in-memory outbox (newest first, capped at 200). The outbox is exposed only when
-    `settings.simulator_enabled`, at `GET /chama/dev/sms-outbox` for platform admins and via
-    the CLI.
+  - `app/adapters/sms/base.py` defines `SmsSender.send(to_phone, to_name, message)`.
+    `MockSmsSender` appends to an in-memory outbox (newest first, capped at 200). The outbox is
+    per process and dev only, so the CLI cannot read it. It is exposed only when
+    `settings.simulator_enabled`, at `GET /chama/dev/sms-outbox`: each signed-in user sees the
+    messages sent to them, and platform admins see all of them.
   - `POST /chama/{id}/requests/{rid}/otp` issues a code for the calling admin. It is refused for
     the requester and for non-admins. Issuing again replaces the admin's unused code for that
     request.
@@ -138,6 +139,11 @@ the existing ledger, payments intake and RTO patterns.
   - The stored status is moved to `expired`, with an audit record, by the next write on that
     Chama (under the lock), and by the operator command `chama expire-requests`.
   - Deciding on an overdue request is refused as expired.
+  - Service functions (`create_request`, `issue_otp`, `decide`, `cancel_request`,
+    `expire_requests` and the views) take an optional `now: datetime | None = None`, like
+    `received_at` in `payments.ingest`. Tests pass a later `now` instead of back-dating rows,
+    which the guard triggers forbid. API-level tests insert rows with past times directly
+    (INSERT is allowed).
 - **Rationale**: this follows the project rule that a GET never writes (005/006) and needs no
   scheduler.
 

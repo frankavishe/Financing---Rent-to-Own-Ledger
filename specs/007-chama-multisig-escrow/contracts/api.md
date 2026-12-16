@@ -176,7 +176,8 @@ Both decision endpoints respond as follows:
 
 ## Dev only
 
-`GET /chama/dev/sms-outbox` (platform_admin, only when the simulator is enabled; otherwise 404):
+`GET /chama/dev/sms-outbox` (any signed-in user sees only the messages sent to them, and
+platform_admin sees all; only when the simulator is enabled, otherwise 404):
 ```jsonc
 [{ "to_masked": "•••• 111", "to_name": "Rehema", "message": "Kibaha Land Group: code 483920 approves TZS 8,000,000 to Mzee Salum Land Sales. Valid 5 min.", "sent_at": "…" }]
 ```
@@ -192,8 +193,7 @@ Both decision endpoints respond as follows:
 | `chama verify-payee --payee <id>` / `chama revoke-payee --payee <id> --reason "<r>"` | `payee <id> verified` / `revoked; N pending requests cancelled` |
 | `chama list-requests --chama <id> [--status pending]` | one line per request: id, status, amount, approvals/quorum, payee name |
 | `chama expire-requests` | `expired N requests` |
-| `chama sms-outbox` | the dev outbox, newest first (refused in production) |
 
 Deposits are simulated with the existing `simulate-payment --control-number <chama number>
 --amount <n>`. Every refusal exits 1 with the API message. No command prints a phone number,
-destination or code, except `sms-outbox` in development.
+destination or code.

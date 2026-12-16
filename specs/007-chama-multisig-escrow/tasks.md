@@ -154,13 +154,14 @@ rules, one-time codes and the DB-level guarantees.
   - `add_admin`, `remove_admin` (calls `_reevaluate_pending`, which US4 fills in; a no-op stub for now), `set_quorum`;
   - `add_member`, `remove_member`.
 
-  All writes run under `_lock_chama` and write `chama.*` audits with ids only. Add `issue_chama_control_number(db, member, chama, actor)` to `backend/app/services/payments.py`, reusing `generate_control_number` and the retry loop, with `receipts_account_id = chama.pool_account_id`. Add `deactivate_chama_control_number`.
+  All writes run under `_lock_chama` and write `chama.*` audits with ids, never phone numbers. `chama.quorum_changed` records `{"from": old, "to": new}`, and admin and member changes record the resulting counts (constitution III). Add `issue_chama_control_number(db, member, chama, actor)` to `backend/app/services/payments.py`, reusing `generate_control_number` and the retry loop, with `receipts_account_id = chama.pool_account_id`. Add `deactivate_chama_control_number`.
 - [ ] T017 [US1] Implement the endpoints in `backend/app/api/chama.py`: `POST /chama` (platform_admin), admin and quorum changes (platform_admin), and member changes (live admins of that Chama, via a `require_chama_admin` dependency). Phone inputs are normalized with `domain/phone.py`.
 - [ ] T018 [P] [US1] Add the CLI commands `chama create|add-admin|remove-admin|add-member` to `backend/app/cli.py` (an argparse subgroup `chama`). The outputs follow the contract, a refusal exits 1, and no phone number is ever printed. Add cases to `backend/tests/integration/test_cli.py`.
 - [ ] T019 [P] [US1] Add `frontend/src/lib/chama-types.ts` (types mirroring contracts/api.md) and `frontend/src/lib/chama.ts` (server-side fetchers: `listChamas`, `getChama`, `listPayees`).
 - [ ] T020 [US1] Add the frontend pages:
   - `frontend/src/app/admin/chamas/page.tsx` plus `actions.ts` (platform_admin): a create form (name, admin phones, quorum), the list with quorum and counts, and admin and quorum management.
-  - `frontend/src/components/chama/MembersPanel.tsx` plus `MembersPanel.test.tsx` (add by phone, remove, show contribution totals).
+  - `frontend/src/components/chama/MembersPanel.tsx` plus `MembersPanel.test.tsx` (add by phone, remove, show contribution totals, which read 0 until US2 and US6 provide them).
+  - A minimal `frontend/src/app/chama/[id]/page.tsx` (name, admins, quorum, and MembersPanel for admins) plus `frontend/src/app/chama/actions.ts` (add and remove member).
   - Links on `frontend/src/app/dashboard/page.tsx`: "My Chamas" for the chama_admin and chama_member roles, and "Chamas" and "Payees" for platform_admin.
 
 ---
@@ -199,7 +200,7 @@ rules, one-time codes and the DB-level guarantees.
   - the amount and purpose are validated;
   - OTP issue: refused for the requester; the mock outbox gets a code; a second issue supersedes the first;
   - approve with a wrong code decrements attempts, and the 5th failure locks (`chama.otp_failed` / `chama.otp_locked` audits);
-  - an expired code (freeze time via the `issued_at` override) is refused;
+  - an expired code is refused, by calling `decide(..., now=issued_at + 6 min)`;
   - a code reused after success is refused;
   - a code from another request or admin is refused;
   - an approval is recorded, and the second admin's approval executes: one entry Dr pool 8,000,000 / Cr payable, `source_ref='disb:<id>'`, status `executed`, `close_reason='quorum_reached'`, `entry_no` set, audits;
@@ -211,12 +212,14 @@ rules, one-time codes and the DB-level guarantees.
   - `issue_otp(db, chama_id, request_id, admin, sms)`: lock; check the request is pending, the admin is not the requester and hasn't decided; supersede any live code; generate the code; store `hash_code(settings.otp_secret, …)`; send via `SmsSender` with the message format from the contract; audit `chama.otp_issued` without the code.
   - `decide(db, chama_id, request_id, admin, decision, code, reason)`: lock; persist expired; check pending, eligible and not yet decided; verify the code (increment attempts on failure and commit the failure before raising); mark it used; insert the decision; count the approvals and rejections of live eligible admins; `domain.request_outcome` → `_execute` or `_close(rejected, 'quorum_unreachable')`.
   - `_execute`: re-check the payee is verified (otherwise close cancelled `payee_revoked` and raise) and the pool is sufficient; `ledger.post_entry(Dr pool / Cr payable, source_type=CHAMA_DISBURSEMENT, source_ref=f"disb:{id}", commit=False)`; set executed.
-- [ ] T028 [US3] Implement the endpoints `POST /chama/{id}/requests`, `/requests/{rid}/otp`, `/approve` and `/reject`, plus `GET /chama/dev/sms-outbox` (platform_admin; 404 unless `settings.simulator_enabled`), in `backend/app/api/chama.py`. Add the CLI `chama list-requests` and `chama sms-outbox` (refused in production) in `backend/app/cli.py`, with test cases in `test_cli.py`.
+
+  Every public function here takes an optional `now: datetime | None = None` (research R8).
+- [ ] T028 [US3] Implement the endpoints `POST /chama/{id}/requests`, `/requests/{rid}/otp`, `/approve` and `/reject`, plus `GET /chama/dev/sms-outbox` (any signed-in user sees the messages sent to them, and platform_admin sees all; 404 unless `settings.simulator_enabled`), in `backend/app/api/chama.py`. Add the CLI `chama list-requests` in `backend/app/cli.py`, with test cases in `test_cli.py`.
 - [ ] T029 [P] [US3] Write the frontend components and tests in `frontend/src/components/chama/`:
   - `PoolCard.tsx`: pool, reserved, available and total disbursed, in TZS via `lib/money.ts`.
   - `RequestsTable.tsx`: payee, amount, purpose, status badge, approvals "1 of 2", requester and dates.
   - `DecisionForm.tsx`: "Send me a code", a 6-digit input, Approve, and Reject with a reason. It's hidden when `my_role` is `requester` or `decided`.
-- [ ] T030 [US3] Add `frontend/src/app/chama/[id]/page.tsx` plus `frontend/src/app/chama/actions.ts`: PoolCard, a new-request form for admins (amount, verified payee picker with masked destinations, purpose), RequestsTable with DecisionForm, and MembersPanel for admins.
+- [ ] T030 [US3] Extend `frontend/src/app/chama/[id]/page.tsx` and `frontend/src/app/chama/actions.ts`: PoolCard, a new-request form for admins (amount, verified payee picker with masked destinations, purpose), RequestsTable with DecisionForm, and a dev-only "SMS inbox (dev)" box showing the caller's latest code messages from `GET /chama/dev/sms-outbox`.
 
 ---
 
@@ -229,7 +232,7 @@ rules, one-time codes and the DB-level guarantees.
   - 2-of-3: one rejection gives `rejected` / `quorum_unreachable`, no entry, the reserve released, and the reason in the audit;
   - 2-of-4: the first rejection keeps it pending, the second rejects it;
   - a reject without a reason is refused;
-  - an overdue request (back-date `created_at`/`expires_at` via SQL in the test) shows `expired` on GET, which writes nothing (assert no audit row), and is persisted by the next write and by `chama expire-requests`;
+  - an overdue request is tested by passing `now = created_at + 7 days + 1 s` to the service. For the API-level GET check, insert a request row directly with a past `created_at`/`expires_at` (INSERT is allowed by the guard). It shows `expired` on GET, which writes nothing (assert no audit row), and is persisted by the next write and by `chama expire-requests`;
   - deciding on an overdue request is refused;
   - the requester's cancel works and others' cancel is refused;
   - removing an admin such that eligible < quorum cancels the pending request (`admin_removed`), and removing the requester cancels theirs;
@@ -267,8 +270,8 @@ rules, one-time codes and the DB-level guarantees.
   - an admin sees the `members` totals;
   - a non-member gets 404;
   - SC-004: pool ledger balance = Σ deposits − Σ executed for a randomized sequence of deposits, executions, rejections and expiries, and the trial balance stays balanced (`trial_balance_ok`);
-  - SC-006: after a full flow, no API response, `chama.*`/`payees.*` audit detail, captured log or CLI output (except `sms-outbox`) contains any user's phone digits, a payee destination or an issued code.
-- [ ] T037 [US6] Complete the view building in `backend/app/services/chama.py` (`chama_summary`, `chama_detail(viewer)`: grouped contribution query, approvals per request in one query, `my_role`, effective status) and the `GET /chama` and `GET /chama/{id}` endpoints. Add `frontend/src/app/chama/page.tsx` (the "My Chamas" list with pool and available amounts). Show "My contributions" (total plus a deposits table and the control number with how-to-pay text) on `frontend/src/app/chama/[id]/page.tsx`.
+  - SC-006: after a full flow, no API response, `chama.*`/`payees.*` audit detail, captured log or CLI output (the dev outbox endpoint excepted) contains any user's phone digits, a payee destination or an issued code.
+- [ ] T037 [US6] Complete the view building in `backend/app/services/chama.py` (`chama_summary`, `chama_detail(viewer)`: grouped contribution query, approvals per request in one query, `my_role`, effective status) and the `GET /chama` and `GET /chama/{id}` endpoints. Add `frontend/src/app/chama/page.tsx` (the "My Chamas" list with pool and available amounts). Show "My contributions" (total plus a deposits table and the control number with how-to-pay text) on `frontend/src/app/chama/[id]/page.tsx`. Times use the Dar es Salaam formatter in `frontend/src/lib/money.ts`.
 
 ---
 

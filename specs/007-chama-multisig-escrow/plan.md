@@ -72,7 +72,7 @@ for the race tests); Vitest + Testing Library
 **Scale/Scope**:
 - Migration: 8 new tables and 2 altered tables.
 - API: about 20 endpoints under `/chama` and `/payees`, plus 1 in `/payments`.
-- CLI: 1 `chama` command group with 10 subcommands. Deposits reuse `simulate-payment`.
+- CLI: 1 `chama` command group with 9 subcommands. Deposits reuse `simulate-payment`.
 - Frontend: 4 new pages, 5 components and dashboard links.
 
 ## Constitution Check
@@ -157,7 +157,7 @@ backend/
 │   ├── api/payments.py                      # + POST /payments/events/{id}/allocate-chama
 │   ├── main.py                              # include chama router
 │   └── cli.py                               # + chama {create,add-admin,remove-admin,add-member,add-payee,
-│                                            #   verify-payee,revoke-payee,list-requests,expire-requests,sms-outbox}
+│                                            #   verify-payee,revoke-payee,list-requests,expire-requests}
 └── tests/
     ├── conftest.py                          # make_chama, make_payee helpers
     ├── unit/test_chama_rules.py
